@@ -9,12 +9,15 @@
 **~2–5 MB Tray RAM instead of 500 MB+ · Zero Subscriptions · Zero Telemetry · Anti-Cheat Safe**
 
 [![Release](https://img.shields.io/github/v/release/HANDOFLORDD/lumenrgb?color=10b981&label=Download&style=for-the-badge)](https://github.com/HANDOFLORDD/lumenrgb/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/HANDOFLORDD/lumenrgb/total?color=0ea5e9&label=Downloads&style=for-the-badge)](https://github.com/HANDOFLORDD/lumenrgb/releases)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-8b5cf6?style=for-the-badge)](LICENSE)
 [![Tray RAM](https://img.shields.io/badge/Tray%20RAM-~2%E2%80%935%20MB-06b6d4?style=for-the-badge)](#lumenrgb-vs-signalrgb-icue--openrgb)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-f97316?style=for-the-badge&logo=rust&logoColor=white)](#building-from-source)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0ea5e9?style=for-the-badge)](#quick-start-30-seconds)
 
-[Download Latest Release](https://github.com/HANDOFLORDD/lumenrgb/releases/latest) · [Compare vs. SignalRGB & iCUE](#lumenrgb-vs-signalrgb-icue--openrgb) · [Supported Hardware (700+ Models)](#supported-hardware) · [Add Your Device](CONTRIBUTING_DEVICES.md)
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/lumenrgb/)
+
+[Download Latest Release](https://github.com/HANDOFLORDD/lumenrgb/releases/latest) · [Rustyard Store](https://rustyard.store/apps/lumenrgb/) · [Compare vs. SignalRGB & iCUE](#lumenrgb-vs-signalrgb-icue--openrgb) · [Supported Hardware (700+ Models)](#supported-hardware) · [Add Your Device](CONTRIBUTING_DEVICES.md)
 
 <br />
 
@@ -41,7 +44,7 @@ Tired of installing **five bloated RGB suites** (Armoury Crate, Corsair iCUE, Ra
 
 ## Quick Start (30 Seconds)
 
-1. **Download** `LumenRGB-v2.0.0-win64-portable.zip` from [**GitHub Releases**](https://github.com/HANDOFLORDD/lumenrgb/releases/latest) and extract `lumenrgb.exe`.
+1. **Download** `LumenRGB-v2.0.0-win64-portable.zip` from [**GitHub Releases**](https://github.com/HANDOFLORDD/lumenrgb/releases/latest) — or install in 1 click from the [**Rustyard Store**](https://rustyard.store/apps/lumenrgb/) — and extract `lumenrgb.exe`.
 2. **Close conflicting vendor RGB apps** (Armoury Crate, iCUE, Synapse, MSI Center, SignalRGB) so they do not contend for USB HID or SMBus ports.
 3. **Run `lumenrgb.exe`** — LumenRGB automatically detects your connected RGB hardware. Choose any of the **24 built-in scenes** and your entire desk synchronizes immediately.
 
