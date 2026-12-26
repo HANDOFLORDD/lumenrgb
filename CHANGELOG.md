@@ -2,6 +2,10 @@
 
 All notable changes to **LumenRGB** are documented in this file.
 
+## [2.0.1] — 2026-12-27
+
+- **Animated In-App GitHub Star Prompt:** Added a non-intrusive, strictly local floating copper pill inside the LumenRGB Studio window with smooth spring entrance, specular sheen sweep, and hover pause. Appears after 60s of visible Studio usage, repeats gently every 4–5 hours across restarts/reboots via `%APPDATA%\LumenRGB\config.json`, and stops permanently once starred (opens GitHub strictly on click via `ShellExecuteW`, zero telemetry or background networking).
+
 ## [2.0.0] — 2026-12-26
 
 ### Renamed to LumenRGB

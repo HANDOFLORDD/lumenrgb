@@ -44,7 +44,7 @@ Tired of installing **five bloated RGB suites** (Armoury Crate, Corsair iCUE, Ra
 
 ## Quick Start (30 Seconds)
 
-1. **Download** `LumenRGB-v2.0.0-win64-portable.zip` from [**GitHub Releases**](https://github.com/HANDOFLORDD/lumenrgb/releases/latest) — or install in 1 click from the [**Rustyard Store**](https://rustyard.store/apps/lumenrgb/) — and extract `lumenrgb.exe`.
+1. **Download** `LumenRGB-v2.0.1-win64-portable.zip` from [**GitHub Releases**](https://github.com/HANDOFLORDD/lumenrgb/releases/latest) — or install in 1 click from the [**Rustyard Store**](https://rustyard.store/apps/lumenrgb/) — and extract `lumenrgb.exe`.
 2. **Close conflicting vendor RGB apps** (Armoury Crate, iCUE, Synapse, MSI Center, SignalRGB) so they do not contend for USB HID or SMBus ports.
 3. **Run `lumenrgb.exe`** — LumenRGB automatically detects your connected RGB hardware. Choose any of the **24 built-in scenes** and your entire desk synchronizes immediately.
 

@@ -19,8 +19,8 @@ use effects::{
 use hw::HardwareManager;
 use sensors::{init_com, process_working_set_mb, AmbientSensor, AudioSensor, NvmlGpu};
 use state::{
-    builtin_profiles, normalize_gamma, set_startup_enabled, startup_enabled, AppState,
-    EffectConfig, Profile, Shared,
+    builtin_profiles, current_unix_secs, next_star_prompt_unix, normalize_gamma,
+    set_startup_enabled, startup_enabled, AppState, EffectConfig, Profile, Shared,
 };
 
 use tao::dpi::{LogicalSize, PhysicalPosition};
@@ -31,15 +31,32 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{
     Icon as TrayIconImage, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, WAIT_OBJECT_0,
 };
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
     INFINITE,
 };
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+/// Opens the official LumenRGB GitHub repository in the user's default browser
+/// strictly on explicit user click (hardcoded URL, zero shell execution, off UI thread).
+fn open_lumenrgb_github() {
+    std::thread::spawn(|| unsafe {
+        let _ = ShellExecuteW(
+            Some(HWND::default()),
+            w!("open"),
+            w!("https://github.com/HANDOFLORDD/lumenrgb"),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    });
+}
 use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 const APP_TITLE: &str = "LumenRGB — Pure-Rust RGB Studio";
@@ -1044,6 +1061,28 @@ impl App {
             "export_hardware_report" => {
                 self.shared.export_diag.store(true, Ordering::SeqCst);
                 self.shared.notify_engine();
+            }
+            "star_prompt_shown" | "star_prompt_dismiss" => {
+                let now_unix = current_unix_secs();
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos() as u64)
+                    .unwrap_or(0);
+                let seed = now_unix ^ (nanos << 17) ^ (std::process::id() as u64);
+                let next_unix = next_star_prompt_unix(now_unix, seed);
+                {
+                    let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.star_prompt_next_at_unix = next_unix;
+                }
+                self.shared.touch_and_persist();
+            }
+            "star_prompt_open_github" => {
+                {
+                    let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                    st.star_prompt_starred = true;
+                }
+                self.shared.touch_and_persist();
+                open_lumenrgb_github();
             }
             "set_openrgb_bridge" => {
                 let enabled = msg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);

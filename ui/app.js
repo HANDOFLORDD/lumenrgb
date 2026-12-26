@@ -74,6 +74,8 @@
     universal_devices: [],
     profiles: DEFAULT_PROFILES,
     telemetry: { ram_mb: 0, gpu_temp_c: 0, audio_level: 0, fps: 60 },
+    star_prompt_starred: false,
+    star_prompt_next_at_unix: 0,
   };
 
   let liveFrame = null;
@@ -1693,8 +1695,98 @@
     updateTelemetryBar(t.ram_mb || 0, t.fps || 60, t.gpu_temp_c || 0);
   }
 
+  // ==================== NON-ANNOYING ANIMATED STAR BANNER ====================
+  let starStateHydrated = false;
+  let starVisibleSecs = 0;
+  let starBannerOpen = false;
+  let starBannerHovered = false;
+  let starHideTimer = null;
+
+  function showStarBanner() {
+    const el = document.getElementById('star-banner');
+    if (!el || starBannerOpen) return;
+    starBannerOpen = true;
+    starVisibleSecs = 0;
+    // Optimistically push local cooldown forward until Rust confirms next 4-5h timestamp
+    const nowUnix = Math.floor(Date.now() / 1000);
+    state.star_prompt_next_at_unix = nowUnix + 4 * 3600;
+    el.setAttribute('aria-hidden', 'false');
+    el.classList.add('is-visible');
+    postIpc({ type: 'star_prompt_shown' });
+    scheduleStarAutoHide(16000);
+  }
+
+  function hideStarBanner() {
+    const el = document.getElementById('star-banner');
+    if (!el || !starBannerOpen) return;
+    starBannerOpen = false;
+    clearTimeout(starHideTimer);
+    el.classList.remove('is-visible');
+    el.setAttribute('aria-hidden', 'true');
+  }
+
+  function scheduleStarAutoHide(ms) {
+    clearTimeout(starHideTimer);
+    starHideTimer = setTimeout(() => {
+      if (starBannerHovered) {
+        scheduleStarAutoHide(3000);
+      } else {
+        hideStarBanner();
+      }
+    }, ms);
+  }
+
+  function setupStarBanner() {
+    const banner = document.getElementById('star-banner');
+    const cta = document.getElementById('btn-star-github');
+    const dismiss = document.getElementById('btn-star-dismiss');
+    if (!banner || !cta || !dismiss) return;
+
+    banner.addEventListener('mouseenter', () => {
+      starBannerHovered = true;
+      clearTimeout(starHideTimer);
+    });
+    banner.addEventListener('mouseleave', () => {
+      starBannerHovered = false;
+      if (starBannerOpen) scheduleStarAutoHide(3500);
+    });
+
+    cta.addEventListener('click', () => {
+      state.star_prompt_starred = true;
+      hideStarBanner();
+      postIpc({ type: 'star_prompt_open_github' });
+      showToast('THANK YOU FOR THE SUPPORT ★');
+    });
+
+    dismiss.addEventListener('click', () => {
+      const nowUnix = Math.floor(Date.now() / 1000);
+      state.star_prompt_next_at_unix = nowUnix + 4 * 3600;
+      starVisibleSecs = 0;
+      hideStarBanner();
+      postIpc({ type: 'star_prompt_dismiss' });
+    });
+
+    // Calm 1-second tick: waits 60s of visible Studio usage, respects persisted 4-5h cooldown,
+    // never pops up during modals or active slider dragging, stops forever once starred.
+    setInterval(() => {
+      if (!starStateHydrated || state.star_prompt_starred || starBannerOpen) return;
+      if (document.hidden) return;
+      starVisibleSecs = Math.min(starVisibleSecs + 1, 3600);
+      if (starVisibleSecs < 60) return;
+      if (isInteracting) return;
+      const modal = document.getElementById('save-modal');
+      if (modal && !modal.hidden) return;
+      const nowUnix = Math.floor(Date.now() / 1000);
+      const nextAt = Number(state.star_prompt_next_at_unix || 0);
+      if (nextAt === 0 || nowUnix >= nextAt) {
+        showStarBanner();
+      }
+    }, 1000);
+  }
+
   window.__LUMEN_STATE__ = function (incoming) {
     if (!incoming || typeof incoming !== 'object') return;
+    starStateHydrated = true;
     state = {
       ...state,
       ...incoming,
@@ -1703,6 +1795,9 @@
       zones: { ...state.zones, ...(incoming.zones || {}) },
       telemetry: { ...state.telemetry, ...(incoming.telemetry || {}) },
     };
+    if (state.star_prompt_starred && starBannerOpen) {
+      hideStarBanner();
+    }
     syncAllUI();
   };
 
@@ -1722,6 +1817,7 @@
   setupScenesControls();
   buildStudioStatic();
   setupHardwareControls();
+  setupStarBanner();
   syncAllUI();
   requestAnimationFrame(animationTick);
   postIpc({ type: 'get_state' });

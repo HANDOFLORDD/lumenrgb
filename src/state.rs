@@ -1120,6 +1120,10 @@ pub struct AppState {
     pub disabled_extra_ids: Vec<String>,
     pub profiles: Vec<Profile>,
     pub telemetry: Telemetry,
+    #[serde(default)]
+    pub star_prompt_starred: bool,
+    #[serde(default)]
+    pub star_prompt_next_at_unix: u64,
 }
 
 impl Default for AppState {
@@ -1147,8 +1151,30 @@ impl Default for AppState {
             disabled_extra_ids: Vec::new(),
             profiles,
             telemetry: Telemetry::default(),
+            star_prompt_starred: false,
+            star_prompt_next_at_unix: 0,
         }
     }
+}
+
+/// Returns current Unix timestamp in whole seconds (0 if clock predates epoch).
+pub fn current_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Computes the next eligible Unix timestamp for the non-annoying in-app GitHub Star reminder,
+/// randomized uniformly between 4 hours (`14_400s`) and 5 hours (`18_000s`) from `now_unix`.
+pub fn next_star_prompt_unix(now_unix: u64, entropy_seed: u64) -> u64 {
+    const MIN_COOLDOWN_SECS: u64 = 4 * 3600;
+    const SPAN_SECS: u64 = 3600 + 1; // 14_400..=18_000 inclusive
+    let mut z = entropy_seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    now_unix.saturating_add(MIN_COOLDOWN_SECS + (z % SPAN_SECS))
 }
 
 impl AppState {
@@ -1183,6 +1209,8 @@ struct PersistedConfig {
     keyboard_effect: Option<EffectConfig>,
     zones: ZonesState,
     custom_profiles: Vec<Profile>,
+    star_prompt_starred: bool,
+    star_prompt_next_at_unix: u64,
 }
 
 impl Default for PersistedConfig {
@@ -1198,6 +1226,8 @@ impl Default for PersistedConfig {
             keyboard_effect: None,
             zones: ZonesState::default(),
             custom_profiles: Vec::new(),
+            star_prompt_starred: false,
+            star_prompt_next_at_unix: 0,
         }
     }
 }
@@ -1220,6 +1250,8 @@ impl PersistedConfig {
                 .filter(|p| !p.builtin)
                 .cloned()
                 .collect(),
+            star_prompt_starred: state.star_prompt_starred,
+            star_prompt_next_at_unix: state.star_prompt_next_at_unix,
         }
     }
 }
@@ -1355,6 +1387,8 @@ impl AppState {
         }
         state.disabled_extra_ids = saved.disabled_extra_ids;
         state.led_gamma = normalize_gamma(saved.led_gamma);
+        state.star_prompt_starred = saved.star_prompt_starred;
+        state.star_prompt_next_at_unix = saved.star_prompt_next_at_unix;
 
         if let Some(mut pc) = saved.pc_effect {
             pc.normalize();
@@ -1720,5 +1754,34 @@ impl Shared {
             }
         }
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{next_star_prompt_unix, AppState, PersistedConfig};
+
+    #[test]
+    fn star_prompt_cooldown_randomizes_within_4_to_5_hours() {
+        let t0 = 1_800_000_000u64;
+        let mut distinct = std::collections::HashSet::new();
+        for seed in 0..40u64 {
+            let next = next_star_prompt_unix(t0, seed);
+            let delta = next - t0;
+            assert!((14_400..=18_000).contains(&delta), "delta out of 4-5h range: {delta}");
+            distinct.insert(delta);
+        }
+        assert!(distinct.len() > 20, "cooldown should randomize across 4-5h window");
+
+        let st = AppState {
+            star_prompt_starred: true,
+            star_prompt_next_at_unix: t0 + 16_000,
+            ..AppState::default()
+        };
+        let persisted = PersistedConfig::from_state(&st);
+        let json = serde_json::to_string(&persisted).expect("serialize persisted config");
+        let parsed: PersistedConfig = serde_json::from_str(&json).expect("deserialize persisted config");
+        assert!(parsed.star_prompt_starred);
+        assert_eq!(parsed.star_prompt_next_at_unix, t0 + 16_000);
     }
 }

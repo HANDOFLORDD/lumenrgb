@@ -1454,3 +1454,172 @@ input[type="range"]::-webkit-slider-thumb:hover {
   opacity: 1;
   transform: translateY(0);
 }
+
+/* ==================== ANIMATED IN-APP GITHUB STAR BANNER ==================== */
+.star-banner {
+  position: fixed;
+  bottom: 22px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px 8px 10px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(24, 17, 13, 0.96) 0%, rgba(11, 10, 12, 0.97) 100%);
+  border: 1px solid rgba(244, 147, 76, 0.42);
+  box-shadow:
+    0 18px 46px rgba(0, 0, 0, 0.72),
+    0 0 28px rgba(232, 122, 53, 0.14),
+    inset 0 1px 0 rgba(255, 200, 150, 0.16);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  overflow: hidden;
+  z-index: 95;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 28px) scale(0.92);
+  transition:
+    opacity 280ms cubic-bezier(0.4, 0, 1, 1),
+    transform 300ms cubic-bezier(0.4, 0, 1, 1),
+    border-color 180ms ease;
+}
+
+.star-banner.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translate(-50%, 0) scale(1);
+  transition:
+    opacity 360ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 520ms cubic-bezier(0.22, 1.18, 0.36, 1),
+    border-color 180ms ease;
+}
+
+.star-banner:hover {
+  border-color: rgba(245, 168, 104, 0.65);
+}
+
+.star-sheen {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    108deg,
+    transparent 24%,
+    rgba(255, 186, 122, 0.15) 48%,
+    rgba(255, 232, 204, 0.22) 51%,
+    rgba(255, 186, 122, 0.10) 55%,
+    transparent 76%
+  );
+  transform: translateX(-125%);
+  pointer-events: none;
+}
+
+.star-banner.is-visible .star-sheen {
+  animation: star-banner-sheen 1.15s cubic-bezier(0.22, 1, 0.36, 1) 0.18s 1 forwards;
+}
+
+@keyframes star-banner-sheen {
+  0% { transform: translateX(-125%); }
+  100% { transform: translateX(135%); }
+}
+
+.star-medallion {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #F6A45B;
+  background: radial-gradient(circle at 32% 28%, rgba(244, 147, 76, 0.34), rgba(184, 75, 20, 0.16));
+  border: 1px solid rgba(245, 158, 86, 0.45);
+  box-shadow: 0 0 14px rgba(232, 122, 53, 0.22);
+}
+
+.star-banner.is-visible .star-icon-svg {
+  animation: star-pop 640ms cubic-bezier(0.22, 1.28, 0.36, 1) 0.12s both;
+}
+
+@keyframes star-pop {
+  0% { transform: scale(0.55) rotate(-28deg); opacity: 0.2; }
+  65% { transform: scale(1.14) rotate(8deg); opacity: 1; }
+  100% { transform: scale(1) rotate(0deg); opacity: 1; }
+}
+
+.star-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-right: 4px;
+}
+
+.star-title {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: #F5F5F7;
+  letter-spacing: 0.01em;
+  line-height: 1.2;
+}
+
+.star-sub {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: rgba(242, 232, 224, 0.56);
+  letter-spacing: 0.04em;
+  line-height: 1.2;
+}
+
+.star-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #F59E56 0%, #E4762F 100%);
+  color: #09090B;
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  flex-shrink: 0;
+  box-shadow:
+    0 2px 10px rgba(232, 122, 53, 0.32),
+    inset 0 1px 0 rgba(255, 240, 224, 0.38);
+  transition: transform 140ms cubic-bezier(0.22, 1.2, 0.36, 1), filter 140ms ease, box-shadow 140ms ease;
+}
+
+.star-cta:hover {
+  transform: translateY(-1px) scale(1.02);
+  filter: brightness(1.07);
+  box-shadow:
+    0 4px 16px rgba(244, 147, 76, 0.44),
+    inset 0 1px 0 rgba(255, 245, 232, 0.48);
+}
+
+.star-cta:active {
+  transform: translateY(0) scale(0.98);
+  filter: brightness(0.96);
+}
+
+.star-close {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: rgba(242, 242, 242, 0.52);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.star-close:hover {
+  background: rgba(255, 255, 255, 0.11);
+  color: #F5F5F7;
+}
