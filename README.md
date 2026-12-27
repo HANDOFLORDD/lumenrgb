@@ -17,13 +17,38 @@
 
 [![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/lumenrgb/)
 
-[Download Latest Release](https://github.com/HANDOFLORDD/lumenrgb/releases/latest) · [Rustyard Store](https://rustyard.store/apps/lumenrgb/) · [Compare vs. SignalRGB & iCUE](#lumenrgb-vs-signalrgb-icue--openrgb) · [Supported Hardware (700+ Models)](#supported-hardware) · [Add Your Device](CONTRIBUTING_DEVICES.md)
+[Website](https://handoflordd.github.io/#lumenrgb) · [Download Latest Release](https://github.com/HANDOFLORDD/lumenrgb/releases/latest) · [Rustyard Store](https://rustyard.store/apps/lumenrgb/) · [Studio Screenshots](#inside-lumenrgb-studio) · [Supported Hardware (700+ Models)](#supported-hardware) · [Add Your Device](CONTRIBUTING_DEVICES.md)
 
 <br />
 
 <img src="assets/lumen-hero.jpg" width="100%" alt="LumenRGB synchronizing RGB case fans, DDR5 RAM, motherboard, mechanical keyboard, mouse, and desk strip in one seamless spatial wave" />
 
 </div>
+
+---
+
+## Inside LumenRGB Studio
+
+Real screenshots of LumenRGB's native OLED Studio UI running 60 FPS Oklab 2D spatial shaders — close the window anytime to drop straight to **~2–5 MB RAM** in the system tray:
+
+<p align="center">
+  <img src="assets/screenshots/lumen-scenes.png" width="96%" alt="LumenRGB Scenes Gallery — 24 live Oklab shader scenes with 3.8 MB RAM and 60 FPS telemetry" />
+</p>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/lumen-studio.png" width="100%" alt="LumenRGB 2D Spatial Field Studio — live PC chassis, ARGB fans, DDR5 RAM, and keyboard 2D shader mapping" />
+      <br />
+      <b>2D Spatial Field Studio</b> — Real-time Oklab color grading across fans, motherboard, DDR5 RAM &amp; keyboard
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/screenshots/lumen-hardware.png" width="100%" alt="LumenRGB Hardware Rack — 9 synced RGB devices, PawnIO SMBus status, LED Gamma calibration, and 1-click Identify" />
+      <br />
+      <b>Direct Hardware Bus &amp; Calibration</b> — PawnIO SMBus RAM, per-channel brightness, Identify &amp; LED Gamma
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -47,6 +72,11 @@ Tired of installing **five bloated RGB suites** (Armoury Crate, Corsair iCUE, Ra
 1. **Download** `LumenRGB-v2.0.1-win64-portable.zip` from [**GitHub Releases**](https://github.com/HANDOFLORDD/lumenrgb/releases/latest) — or install in 1 click from the [**Rustyard Store**](https://rustyard.store/apps/lumenrgb/) — and extract `lumenrgb.exe`.
 2. **Close conflicting vendor RGB apps** (Armoury Crate, iCUE, Synapse, MSI Center, SignalRGB) so they do not contend for USB HID or SMBus ports.
 3. **Run `lumenrgb.exe`** — LumenRGB automatically detects your connected RGB hardware. Choose any of the **24 built-in scenes** and your entire desk synchronizes immediately.
+4. **Or install via Scoop (CLI):**
+   ```powershell
+   scoop bucket add handoflordd https://github.com/HANDOFLORDD/scoop-bucket
+   scoop install handoflordd/lumenrgb
+   ```
 
 > **Have DDR4/DDR5 RGB RAM?** Install [**PawnIO**](https://pawnio.eu/) once (free, Microsoft-signed, anti-cheat-safe SMBus driver), then click **Rescan Bus** in LumenRGB's Hardware tab. All USB motherboards, fan hubs, AIOs, keyboards, mice, and light strips work out of the box without PawnIO.
 
@@ -145,6 +175,18 @@ cargo build --release --locked
 Pull requests, new scenes, and device plugins are very welcome!
 - **Add your keyboard, mouse, or fan hub in 5 minutes:** See [`CONTRIBUTING_DEVICES.md`](CONTRIBUTING_DEVICES.md) (JSON plugin guide) or open a PR in `src/hw/`.
 - **Contribute themes, shaders, or UI polish:** See [`CONTRIBUTING.md`](CONTRIBUTING.md).
+- **Enjoying LumenRGB?** Drop a **⭐ Star on GitHub** to help PC builders escape 1 GB RGB bloatware!
+
+---
+
+## More Pure-Rust Windows Apps (The Rusty Suite)
+
+Replacing gigabytes of bloated Electron &amp; vendor suites with tiny, zero-telemetry GPL-3.0 Rust apps — see all three at [**handoflordd.github.io**](https://handoflordd.github.io/):
+
+| App | What It Replaces | Highlights |
+| --- | --- | --- |
+| **[RustyNotch](https://github.com/HANDOFLORDD/rustynotch)** | Electron Notch Apps · EarTrumpet · Dropover | **1.9 MB** pure-Rust Direct2D Dynamic Island (`60–360 Hz`, **~15 MB RAM**) with Media Studio, Per-App WASAPI Mixer, Quick Controls, File Shelf, Focus &amp; Gaming Zero-Resource Mode |
+| **[RustyStreams](https://github.com/HANDOFLORDD/rustystreams)** | Official Stremio Desktop (Electron / WebView2) | Pure Rust + Slint + lazy `libmpv` — **3–4× faster launch (~0.2s)**, **~92% less idle RAM**, zero login wall, 1-click offline Stremio migration &amp; OLED UI |
 
 ---
 
