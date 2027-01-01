@@ -78,7 +78,7 @@ Tired of installing **five bloated RGB suites** (Armoury Crate, Corsair iCUE, Ra
    scoop install handoflordd/lumenrgb
    ```
 
-> **Have DDR4/DDR5 RGB RAM?** Install [**PawnIO**](https://pawnio.eu/) once (free, Microsoft-signed, anti-cheat-safe SMBus driver), then click **Rescan Bus** in LumenRGB's Hardware tab. All USB motherboards, fan hubs, AIOs, keyboards, mice, and light strips work out of the box without PawnIO.
+> **Have DDR4/DDR5 RGB RAM?** Install [**PawnIO**](https://pawnio.eu/) once (free, Microsoft-signed, anti-cheat-safe SMBus driver), then **run LumenRGB as administrator** (PawnIO is not detected otherwise) and click **Rescan Bus** in its Hardware tab. All USB motherboards, fan hubs, AIOs, keyboards, mice, and light strips work out of the box without PawnIO.
 
 ---
 

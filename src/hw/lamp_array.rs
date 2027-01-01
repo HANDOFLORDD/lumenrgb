@@ -35,6 +35,9 @@ pub struct LampArrayDevice {
     pub connected: bool,
     device: HidDevice,
     last_sent: Option<[u8; 3]>,
+    /// Set by `send_blackout`; keeps the device dark on drop instead of handing it back
+    /// to the firmware's default lighting effect.
+    blacked_out: bool,
     consecutive_errors: u32,
 }
 
@@ -66,6 +69,7 @@ impl LampArrayDevice {
         if !self.connected || colors.is_empty() {
             return false;
         }
+        self.blacked_out = false;
         let n = (self.led_count as usize).clamp(1, MAX_LAMP_COUNT);
 
         // Fast path: if all LEDs share the same RGB (or single-LED device), use LampRangeUpdate.
@@ -143,8 +147,8 @@ impl LampArrayDevice {
         if self.connected {
             let n = (self.led_count as usize).clamp(1, MAX_LAMP_COUNT);
             let _ = self.send_range(0, (n - 1) as u16, [0, 0, 0]);
-            self.set_autonomous(true);
             self.last_sent = Some([0, 0, 0]);
+            self.blacked_out = true;
         }
     }
 
@@ -158,7 +162,9 @@ impl LampArrayDevice {
 
 impl Drop for LampArrayDevice {
     fn drop(&mut self) {
-        if self.connected {
+        // After a blackout (quit) stay in host-controlled mode so the LEDs remain off;
+        // autonomous mode would make the firmware restore its own lighting effect.
+        if self.connected && !self.blacked_out {
             self.set_autonomous(true);
         }
     }
@@ -243,6 +249,7 @@ pub fn discover(api: &HidApi, claimed_vid_pid: &mut HashSet<(u16, u16)>) -> Vec<
             connected: true,
             device: dev,
             last_sent: None,
+            blacked_out: false,
             consecutive_errors: 0,
         };
         dev_obj.set_autonomous(false);

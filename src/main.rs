@@ -185,6 +185,15 @@ impl HwQueue {
         self.cv.notify_one();
     }
 
+    /// Re-queue a frame only if nothing newer is waiting.
+    fn submit_if_idle(&self, frame: Frame, send_ram_now: bool) {
+        let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if s.latest.is_none() {
+            s.latest = Some((frame, send_ram_now));
+            self.cv.notify_one();
+        }
+    }
+
     fn reopen(&self) {
         let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         s.reopen = true;
@@ -284,7 +293,16 @@ fn hardware_main(shared: Arc<Shared>, queue: Arc<HwQueue>) {
                 {
                     let _ = h.send_ram_frame(&frame);
                     last_ram = Instant::now();
-                    last_ram_key = Some(ram_key);
+                    if h.ram_frame_throttled() {
+                        // Dropped by the RAM rate limit: a static frame (e.g. lights off) would
+                        // never be re-sent, so queue it again instead of remembering it.
+                        // `false`: only the RAM is re-checked; forcing would also re-send
+                        // every other panel on each retry.
+                        std::thread::sleep(Duration::from_millis(25));
+                        queue.submit_if_idle(frame.clone(), false);
+                    } else {
+                        last_ram_key = Some(ram_key);
+                    }
                 }
             }
         }

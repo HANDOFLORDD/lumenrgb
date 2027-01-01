@@ -908,6 +908,7 @@
       cols.forEach((hex, idx) => {
         const chip = document.createElement('div');
         chip.className = 'stop-chip';
+        chip.title = 'Click to change color';
 
         const inp = document.createElement('input');
         inp.type = 'color';
@@ -921,17 +922,26 @@
         inp.addEventListener('input', () => {
           markInteracting();
           const v = sanitizeHex(inp.value);
-          cfg.colors[idx] = v;
+          // Re-read the live config: state is replaced on every backend update, so the
+          // `cfg` captured when this input was built may be stale.
+          const live = activeEffectConfig();
+          live.colors[idx] = v;
           hexSpan.textContent = v;
           state.active_profile_id = '';
-          ramp.style.background = cfg.colors.length === 1
-            ? cfg.colors[0]
-            : `linear-gradient(90deg, ${cfg.colors.join(', ')})`;
+          ramp.style.background = live.colors.length === 1
+            ? live.colors[0]
+            : `linear-gradient(90deg, ${live.colors.join(', ')})`;
           sendActiveEffectDebounced();
         });
 
         chip.appendChild(inp);
         chip.appendChild(hexSpan);
+        // Let the whole chip open the picker, not only the 20px swatch.
+        chip.addEventListener('click', (e) => {
+          if (e.target === inp || e.target.closest('.stop-del')) return;
+          if (inp.showPicker) inp.showPicker();
+          else inp.click();
+        });
 
         if (cols.length > 1) {
           const del = document.createElement('button');
@@ -939,7 +949,7 @@
           del.textContent = '×';
           del.title = 'Remove Stop';
           del.addEventListener('click', () => {
-            cfg.colors.splice(idx, 1);
+            activeEffectConfig().colors.splice(idx, 1);
             state.active_profile_id = '';
             stopsSignature = '';
             updatePaletteUI();
