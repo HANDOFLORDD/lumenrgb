@@ -96,6 +96,14 @@ const CRUCIAL_REG_DIRECT_B: u16 = 0x8380;
 const RAM_MIN_FRAME_INTERVAL: Duration = Duration::from_millis(40);
 /// Kingston Fury uses byte writes with bus turnaround; cap at ~10 Hz.
 const FURY_MIN_FRAME_INTERVAL: Duration = Duration::from_millis(100);
+/// Delay between Fury SMBus transactions (same as OpenRGB's `FURY_DELAY`).
+const FURY_DELAY: Duration = Duration::from_millis(10);
+/// Attempts for the Fury direct-mode init transaction.
+const FURY_INIT_ATTEMPTS: u32 = 5;
+/// Attempts per address while detecting a Fury stick (most addresses are empty, so keep it short).
+const FURY_DETECT_ATTEMPTS: u32 = 3;
+/// Attempts per frame write to a Fury stick.
+const FURY_FRAME_ATTEMPTS: u32 = 3;
 /// Consecutive streaming errors before a stick is marked offline.
 const RAM_WRITE_ERROR_THRESHOLD: u32 = 8;
 
@@ -206,6 +214,8 @@ pub struct EneRam {
     pub bus_name: String,
     pub sticks: Vec<StickInfo>,
     last_write: Option<Instant>,
+    /// True when the last `send_frame` was skipped by the rate limit (nothing was written).
+    throttled: bool,
 }
 
 #[inline]
@@ -315,6 +325,7 @@ impl EneRam {
             bus_name: String::new(),
             sticks: vec![StickInfo::absent(0x71), StickInfo::absent(0x73)],
             last_write: None,
+            throttled: false,
         };
 
         // The global SMBus mutex is mandatory: never run unlocked traffic.
@@ -422,6 +433,7 @@ impl EneRam {
             bus_name: String::new(),
             sticks: vec![StickInfo::absent(0x71), StickInfo::absent(0x73)],
             last_write: None,
+            throttled: false,
         };
         ram.mark_sticks_unavailable();
         ram
@@ -525,6 +537,29 @@ impl EneRam {
         let data = [0u64; 5];
         let out = self.xfer_raw(addr7, I2C_SMBUS_READ, command, I2C_SMBUS_BYTE_DATA, data)?;
         Ok((out & 0xFF) as u8)
+    }
+
+    /// Run one Fury SMBus transaction under the bus mutex. On error, wait 30, 60, 90... ms
+    /// (like OpenRGB) and retry; the mutex is released while waiting so other tools can use the bus.
+    fn fury_transaction<T>(
+        &mut self,
+        attempts: u32,
+        mut f: impl FnMut(&mut Self) -> Result<T, i32>,
+    ) -> Result<T, i32> {
+        let mut last = ERR_MUTEX_UNAVAILABLE;
+        for n in 1..=attempts {
+            match SmbusGuard::acquire(self.smbus_mutex) {
+                Ok(_guard) => match f(self) {
+                    Ok(v) => return Ok(v),
+                    Err(e) => last = e,
+                },
+                Err(e) => last = e,
+            }
+            if n < attempts {
+                std::thread::sleep(FURY_DELAY * 3 * n);
+            }
+        }
+        Err(last)
     }
 
     fn smbus_write_block_raw(&mut self, addr7: u8, command: u8, bytes: &[u8]) -> Result<(), i32> {
@@ -655,20 +690,27 @@ impl EneRam {
         // 5. Kingston Fury DDR5 (0x60..0x67) & DDR4 (unclaimed 0x58..0x5F) — only if no
         //    sticks found yet or remaining slots exist.
         if found.is_empty() {
-            for (&addr, is_ddr5) in KINGSTON_DDR5_ADDRS
-                .iter()
-                .map(|a| (a, true))
-                .chain(KINGSTON_DDR4_ADDRS.iter().map(|a| (a, false)))
-            {
-                if found.len() >= MAX_STICKS {
+            // Second pass when fewer than 2 sticks answered: a module that misses one scan
+            // (transient SMBus error) would otherwise stay hidden until a manual rescan.
+            for _pass in 0..2 {
+                if found.len() >= 2 {
                     break;
                 }
-                if claimed_addrs[addr as usize] {
-                    continue;
-                }
-                if let Some(info) = self.probe_kingston_fury_stick(addr, is_ddr5) {
-                    claimed_addrs[addr as usize] = true;
-                    found.push(info);
+                for (&addr, is_ddr5) in KINGSTON_DDR5_ADDRS
+                    .iter()
+                    .map(|a| (a, true))
+                    .chain(KINGSTON_DDR4_ADDRS.iter().map(|a| (a, false)))
+                {
+                    if found.len() >= MAX_STICKS {
+                        break;
+                    }
+                    if claimed_addrs[addr as usize] {
+                        continue;
+                    }
+                    if let Some(info) = self.probe_kingston_fury_stick(addr, is_ddr5) {
+                        claimed_addrs[addr as usize] = true;
+                        found.push(info);
+                    }
                 }
             }
         }
@@ -704,15 +746,15 @@ impl EneRam {
                     }
                 }
                 RamProto::KingstonFury => {
-                    if let Ok(_guard) = SmbusGuard::acquire(self.smbus_mutex) {
-                        let _ = self.smbus_write_byte_raw(addr, FURY_REG_APPLY, FURY_BEGIN_TRANSFER);
-                        std::thread::sleep(Duration::from_millis(5));
-                        if let Err(e) = self.smbus_write_byte_raw(addr, FURY_REG_MODE, FURY_MODE_DIRECT) {
-                            err_msg = Some(format!("fury direct mode err {e}"));
-                        }
-                        let _ = self.smbus_write_byte_raw(addr, FURY_REG_APPLY, FURY_END_TRANSFER);
-                    } else {
-                        err_msg = Some("mutex unavailable".into());
+                    let init = self.fury_transaction(FURY_INIT_ATTEMPTS, |s| {
+                        s.smbus_write_byte_raw(addr, FURY_REG_APPLY, FURY_BEGIN_TRANSFER)?;
+                        std::thread::sleep(FURY_DELAY);
+                        let mode = s.smbus_write_byte_raw(addr, FURY_REG_MODE, FURY_MODE_DIRECT);
+                        let _ = s.smbus_write_byte_raw(addr, FURY_REG_APPLY, FURY_END_TRANSFER);
+                        mode
+                    });
+                    if let Err(e) = init {
+                        err_msg = Some(format!("fury direct mode err {e}"));
                     }
                 }
                 RamProto::CorsairDram | RamProto::CrucialBallistix => {}
@@ -911,42 +953,29 @@ impl EneRam {
     /// Probe for Kingston Fury Beast / Renegade DDR4 & DDR5 (`"FURY"` signature + model ID).
     fn probe_kingston_fury_stick(&mut self, addr7: u8, is_ddr5: bool) -> Option<StickInfo> {
         // First confirm an SMBus device responds read-only before opening a Fury transaction.
-        {
-            let _guard = SmbusGuard::acquire(self.smbus_mutex).ok()?;
-            self.smbus_read_byte_raw(addr7, 0x00).ok()?;
-        }
+        self.fury_transaction(FURY_DETECT_ATTEMPTS, |s| s.smbus_read_byte_raw(addr7, 0x00))
+            .ok()?;
 
-        let (sig_ok, model_code) = {
-            let _guard = SmbusGuard::acquire(self.smbus_mutex).ok()?;
-            if self
-                .smbus_write_byte_raw(addr7, FURY_REG_APPLY, FURY_BEGIN_TRANSFER)
-                .is_err()
-            {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(8));
-            let expected = b"FURY";
-            let mut matched = true;
-            for (i, &want) in expected.iter().enumerate() {
-                match self.smbus_read_word_raw(addr7, (i + 1) as u8) {
-                    Ok(w) if ((w >> 8) as u8) == want => {}
-                    _ => {
-                        matched = false;
-                        break;
+        // I/O errors are retried; a wrong signature is a definitive "not a Fury stick".
+        let (sig_ok, model_code) = self
+            .fury_transaction(FURY_DETECT_ATTEMPTS, |s| {
+                s.smbus_write_byte_raw(addr7, FURY_REG_APPLY, FURY_BEGIN_TRANSFER)?;
+                std::thread::sleep(FURY_DELAY);
+                let res = (|| {
+                    for (i, &want) in b"FURY".iter().enumerate() {
+                        let w = s.smbus_read_word_raw(addr7, (i + 1) as u8)?;
+                        if ((w >> 8) as u8) != want {
+                            return Ok((false, None));
+                        }
                     }
-                }
-            }
-            let model = if matched {
-                self.smbus_read_word_raw(addr7, FURY_REG_MODEL)
-                    .ok()
-                    .map(|w| (w >> 8) as u8)
-            } else {
-                None
-            };
-            let _ = self.smbus_write_byte_raw(addr7, FURY_REG_APPLY, FURY_END_TRANSFER);
-            std::thread::sleep(Duration::from_millis(5));
-            (matched, model)
-        };
+                    let model = s.smbus_read_word_raw(addr7, FURY_REG_MODEL)?;
+                    Ok((true, Some((model >> 8) as u8)))
+                })();
+                let _ = s.smbus_write_byte_raw(addr7, FURY_REG_APPLY, FURY_END_TRANSFER);
+                std::thread::sleep(FURY_DELAY);
+                res
+            })
+            .ok()?;
 
         if !sig_ok {
             return None;
@@ -990,6 +1019,10 @@ impl EneRam {
 
     /// Stream all present sticks with rate limiting. Returns true if at least one
     /// stick accepted the frame (or the call was rate-limited).
+    pub fn was_throttled(&self) -> bool {
+        self.throttled
+    }
+
     pub fn send_frame(&mut self, ram1: &[[u8; 3]], ram2: &[[u8; 3]]) -> bool {
         self.send_frame_inner(ram1, ram2, false)
     }
@@ -1017,10 +1050,12 @@ impl EneRam {
         if !force {
             if let Some(last) = self.last_write {
                 if now.duration_since(last) < min_interval {
+                    self.throttled = true;
                     return true;
                 }
             }
         }
+        self.throttled = false;
         let mut any = false;
         for idx in 0..self.sticks.len() {
             if !self.sticks[idx].present {
@@ -1115,32 +1150,32 @@ impl EneRam {
                         any = true;
                         continue;
                     }
-                    match SmbusGuard::acquire(self.smbus_mutex) {
-                        Ok(_guard) => {
-                            let mut err = self
-                                .smbus_write_byte_raw(addr, FURY_REG_APPLY, FURY_BEGIN_TRANSFER)
-                                .err()
-                                .map(|e| format!("fury begin err {e}"));
-                            if err.is_none() {
+                    // A lost frame is never re-sent when the colors stay the same (e.g. lights
+                    // off), so retry transient SMBus errors here.
+                    let res = self.fury_transaction(FURY_FRAME_ATTEMPTS, |s| {
+                        s.smbus_write_byte_raw(addr, FURY_REG_APPLY, FURY_BEGIN_TRANSFER)
+                            .and_then(|()| {
+                                let mut r = Ok(());
                                 for (i, c) in colors.iter().enumerate().take(12) {
                                     let base_reg = FURY_REG_BASE_RED + (i as u8) * 3;
-                                    if let Err(e) = self
+                                    r = s
                                         .smbus_write_byte_raw(addr, base_reg, c[0])
-                                        .and_then(|()| self.smbus_write_byte_raw(addr, base_reg + 1, c[1]))
-                                        .and_then(|()| self.smbus_write_byte_raw(addr, base_reg + 2, c[2]))
-                                    {
-                                        err = Some(format!("fury led{i} err {e}"));
+                                        .and_then(|()| s.smbus_write_byte_raw(addr, base_reg + 1, c[1]))
+                                        .and_then(|()| s.smbus_write_byte_raw(addr, base_reg + 2, c[2]));
+                                    if r.is_err() {
                                         break;
                                     }
                                 }
-                                let _ = self.smbus_write_byte_raw(addr, FURY_REG_APPLY, FURY_END_TRANSFER);
-                            }
-                            if err.is_none() {
-                                self.sticks[idx].last_rgb = colors;
-                            }
-                            err
+                                let _ = s.smbus_write_byte_raw(addr, FURY_REG_APPLY, FURY_END_TRANSFER);
+                                r
+                            })
+                    });
+                    match res {
+                        Ok(()) => {
+                            self.sticks[idx].last_rgb = colors;
+                            None
                         }
-                        Err(e) => Some(format!("mutex err {e}")),
+                        Err(e) => Some(format!("fury write err {e}")),
                     }
                 }
             };

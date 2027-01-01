@@ -113,7 +113,10 @@ impl HardwareManager {
         } else if self.ram.pawnio_error.to_ascii_lowercase().contains("load failed")
             || self.ram.pawnio_error.to_ascii_lowercase().contains("pawnio")
         {
-            "PawnIO not installed (optional — only needed for SMBus RAM RGB)".into()
+            format!(
+                "PawnIO not found or not loadable: {} (optional — only needed for SMBus RAM RGB). If PawnIO is installed, run LumenRGB as administrator",
+                self.ram.pawnio_error
+            )
         } else if self.ram.pawnio_error.is_empty() {
             "Unavailable".into()
         } else {
@@ -504,6 +507,11 @@ impl HardwareManager {
     }
 
     /// Send the SMBus RAM portion of a frame (rate-limited to ~25 Hz).
+    /// True if the last RAM frame was dropped by the rate limit and must be re-sent.
+    pub fn ram_frame_throttled(&self) -> bool {
+        self.ram.was_throttled()
+    }
+
     pub fn send_ram_frame(&mut self, frame: &Frame) -> bool {
         let has_present = self.ram.sticks.iter().any(|s| s.present);
         let ok = self.ram.send_frame(&frame.ram1, &frame.ram2);

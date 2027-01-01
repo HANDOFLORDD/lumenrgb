@@ -258,7 +258,7 @@ pub fn zone_led_cap(zone_key: &str) -> u32 {
     match zone_key {
         "argb1" | "argb2" | "argb3" => 120,
         "mobo" => 12,
-        "ram1" | "ram2" => 8,
+        "ram1" | "ram2" => 16,
         "keyboard" => 85,
         _ => 120,
     }

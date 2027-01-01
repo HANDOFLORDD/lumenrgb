@@ -921,12 +921,15 @@
         inp.addEventListener('input', () => {
           markInteracting();
           const v = sanitizeHex(inp.value);
-          cfg.colors[idx] = v;
+          // Re-read the live config: state is replaced on every backend update, so the
+          // `cfg` captured when this input was built may be stale.
+          const live = activeEffectConfig();
+          live.colors[idx] = v;
           hexSpan.textContent = v;
           state.active_profile_id = '';
-          ramp.style.background = cfg.colors.length === 1
-            ? cfg.colors[0]
-            : `linear-gradient(90deg, ${cfg.colors.join(', ')})`;
+          ramp.style.background = live.colors.length === 1
+            ? live.colors[0]
+            : `linear-gradient(90deg, ${live.colors.join(', ')})`;
           sendActiveEffectDebounced();
         });
 
@@ -939,7 +942,7 @@
           del.textContent = '×';
           del.title = 'Remove Stop';
           del.addEventListener('click', () => {
-            cfg.colors.splice(idx, 1);
+            activeEffectConfig().colors.splice(idx, 1);
             state.active_profile_id = '';
             stopsSignature = '';
             updatePaletteUI();
