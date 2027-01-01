@@ -2,18 +2,27 @@
 
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::effects::Frame;
-use windows::core::w;
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+use windows::core::{w, PWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, HLOCAL,
+};
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::{
+    GetTokenInformation, TokenElevation, TokenUser, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
+};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW, HKEY,
     HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RRF_RT_REG_SZ,
 };
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 pub const DEFAULT_PROFILE_ID: &str = "jade-obsidian";
 pub const DEFAULT_GAMMA: f32 = 2.2;
@@ -1115,6 +1124,9 @@ pub struct AppState {
     pub lights_out: bool,
     pub sync_keyboard_with_pc: bool,
     pub launch_on_startup: bool,
+    pub startup_elevated: bool,
+    pub is_elevated: bool,
+    pub pawnio_installed: bool,
     pub fps_limit: u32,
     pub openrgb_bridge: bool,
     pub openrgb_status: String,
@@ -1142,11 +1154,15 @@ impl Default for AppState {
             .find(|p| p.id == DEFAULT_PROFILE_ID)
             .cloned()
             .unwrap_or_else(|| profiles[0].clone());
+        let startup = startup_status();
         Self {
             active_profile_id: DEFAULT_PROFILE_ID.into(),
             lights_out: false,
             sync_keyboard_with_pc: active.sync_keyboard_with_pc,
-            launch_on_startup: is_startup_enabled(),
+            launch_on_startup: startup.enabled,
+            startup_elevated: startup.elevated,
+            is_elevated: is_process_elevated(),
+            pawnio_installed: crate::hw::ene_ram::is_pawnio_dll_installed(),
             fps_limit: DEFAULT_FPS_LIMIT,
             openrgb_bridge: false,
             openrgb_status: "Disabled".into(),
@@ -1359,7 +1375,9 @@ impl AppState {
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                state.launch_on_startup = is_startup_enabled();
+                let st = startup_status();
+                state.launch_on_startup = st.enabled;
+                state.startup_elevated = st.elevated;
                 return state;
             }
             Err(_) => {
@@ -1367,7 +1385,9 @@ impl AppState {
                 if path.exists() {
                     quarantine_corrupt(&path);
                 }
-                state.launch_on_startup = is_startup_enabled();
+                let st = startup_status();
+                state.launch_on_startup = st.enabled;
+                state.startup_elevated = st.elevated;
                 return state;
             }
         };
@@ -1378,7 +1398,9 @@ impl AppState {
                 // Never wipe/overwrite a corrupt config: preserve it for diagnosis
                 // and fall back to clean defaults.
                 quarantine_corrupt(&path);
-                state.launch_on_startup = is_startup_enabled();
+                let st = startup_status();
+                state.launch_on_startup = st.enabled;
+                state.startup_elevated = st.elevated;
                 return state;
             }
         };
@@ -1444,8 +1466,10 @@ impl AppState {
             state.active_profile_id = DEFAULT_PROFILE_ID.into();
         }
 
-        // Registry is authoritative for the startup toggle.
-        state.launch_on_startup = is_startup_enabled();
+        // Task Scheduler + Registry are authoritative for the startup toggle.
+        let st = startup_status();
+        state.launch_on_startup = st.enabled;
+        state.startup_elevated = st.elevated;
         state
     }
 
@@ -1461,12 +1485,293 @@ impl AppState {
 }
 
 // ---------------------------------------------------------------------------
-// Windows startup (HKCU\Software\Microsoft\Windows\CurrentVersion\Run -> "LumenRGB")
+// Windows elevation check & logon startup (Elevated Scheduled Task + HKCU Run)
 // ---------------------------------------------------------------------------
 
 const RUN_KEY: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE_NAME: windows::core::PCWSTR = w!("LumenRGB");
 const LEGACY_RUN_VALUE_NAME: windows::core::PCWSTR = w!("Lumen");
+const STARTUP_TASK_NAME: &str = "LumenRGB";
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StartupStatus {
+    pub enabled: bool,
+    pub elevated: bool,
+}
+
+/// Returns true when the current process token has Administrator elevation.
+pub fn is_process_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elev as *mut TOKEN_ELEVATION as *mut c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret_len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elev.TokenIsElevated != 0
+    }
+}
+
+/// Returns the current interactive user's SID string (e.g. `S-1-5-21-...`),
+/// which avoids username-escaping and localization issues in Task Scheduler XML.
+fn current_user_sid() -> Option<String> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let mut needed = 0u32;
+        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
+        if needed == 0 {
+            let _ = CloseHandle(token);
+            return None;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let ok = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr() as *mut c_void),
+            needed,
+            &mut needed,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        if !ok {
+            return None;
+        }
+        let tu = &*(buf.as_ptr() as *const TOKEN_USER);
+        let mut sid_ptr = PWSTR::null();
+        if ConvertSidToStringSidW(tu.User.Sid, &mut sid_ptr).is_err() || sid_ptr.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        while *sid_ptr.0.add(len) != 0 {
+            len += 1;
+        }
+        let sid = String::from_utf16_lossy(std::slice::from_raw_parts(sid_ptr.0, len));
+        let _ = LocalFree(Some(HLOCAL(sid_ptr.0 as *mut c_void)));
+        (!sid.is_empty()).then_some(sid)
+    }
+}
+
+fn schtasks_path() -> PathBuf {
+    if let Some(sr) = std::env::var_os("SystemRoot") {
+        let p = PathBuf::from(sr).join("System32").join("schtasks.exe");
+        if p.is_file() {
+            return p;
+        }
+    }
+    PathBuf::from("schtasks.exe")
+}
+
+fn run_schtasks(args: &[&str]) -> std::io::Result<std::process::Output> {
+    Command::new(schtasks_path())
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+}
+
+fn xml_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn xml_unescape(input: &str) -> String {
+    input
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// Build a Task Scheduler 1.2 XML definition that launches `exe_path --tray`
+/// elevated at logon with no UAC prompt, battery-friendly settings, and no 72h cap.
+fn build_elevated_startup_task_xml(user_sid: &str, exe_path: &Path) -> String {
+    let sid = xml_escape(user_sid);
+    let exe = xml_escape(&exe_path.display().to_string());
+    let work_dir = exe_path
+        .parent()
+        .map(|p| xml_escape(&p.display().to_string()))
+        .unwrap_or_default();
+    let work_dir_tag = if work_dir.is_empty() {
+        String::new()
+    } else {
+        format!("\n      <WorkingDirectory>{work_dir}</WorkingDirectory>")
+    };
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo>
+    <Description>Launch LumenRGB silently in the system tray at logon with Administrator rights for PawnIO SMBus RAM control.</Description>
+  </RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{sid}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{sid}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>false</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>false</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{exe}</Command>
+      <Arguments>--tray</Arguments>{work_dir_tag}
+    </Exec>
+  </Actions>
+</Task>
+"#
+    )
+}
+
+fn decode_schtasks_xml(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        let u16s: Vec<u16> = bytes[2..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[lo, hi]| u16::from_le_bytes([lo, hi]))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else if bytes.len() >= 4 && bytes[1] == 0 && bytes[3] == 0 {
+        let u16s: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[lo, hi]| u16::from_le_bytes([lo, hi]))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let end = xml[start..].find(&close)? + start;
+    Some(xml_unescape(xml[start..end].trim()))
+}
+
+fn is_valid_lumen_exe(exe: &str) -> bool {
+    let exe = exe.trim().trim_matches('"');
+    if exe.is_empty() {
+        return false;
+    }
+    let path = Path::new(exe);
+    let is_lumen_exe = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| {
+            name.eq_ignore_ascii_case("lumenrgb.exe") || name.eq_ignore_ascii_case("lumen.exe")
+        })
+        .unwrap_or(false);
+    if !is_lumen_exe {
+        return false;
+    }
+    if path.exists() {
+        return true;
+    }
+    std::env::current_exe()
+        .map(|cur| cur == path)
+        .unwrap_or(false)
+}
+
+fn is_elevated_startup_task_enabled() -> bool {
+    let Ok(out) = run_schtasks(&["/Query", "/TN", STARTUP_TASK_NAME, "/XML"]) else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let xml = decode_schtasks_xml(&out.stdout);
+    let Some(cmd) = extract_xml_tag(&xml, "Command") else {
+        return false;
+    };
+    let highest = extract_xml_tag(&xml, "RunLevel")
+        .map(|rl| rl.eq_ignore_ascii_case("HighestAvailable"))
+        .unwrap_or(false);
+    highest && is_valid_lumen_exe(&cmd)
+}
+
+fn create_elevated_startup_task() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(sid) = current_user_sid() else {
+        return false;
+    };
+    let xml = build_elevated_startup_task_xml(&sid, &exe);
+    let dir = config_dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let tmp = dir.join(format!("lumenrgb-task.{}.xml", std::process::id()));
+    let mut utf16_bytes = Vec::with_capacity(2 + xml.len() * 2);
+    utf16_bytes.extend_from_slice(&[0xFF, 0xFE]); // UTF-16 LE BOM expected by schtasks /XML
+    for u in xml.encode_utf16() {
+        utf16_bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    if std::fs::write(&tmp, &utf16_bytes).is_err() {
+        return false;
+    }
+    let tmp_str = tmp.to_string_lossy().into_owned();
+    let ok = run_schtasks(&["/Create", "/TN", STARTUP_TASK_NAME, "/XML", &tmp_str, "/F"])
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    let _ = std::fs::remove_file(&tmp);
+    ok
+}
+
+fn delete_elevated_startup_task() -> bool {
+    match run_schtasks(&["/Delete", "/TN", STARTUP_TASK_NAME, "/F"]) {
+        Ok(out) => out.status.success(),
+        Err(_) => false,
+    }
+}
 
 fn run_command_exe(command: &str) -> &str {
     let command = command.trim();
@@ -1477,8 +1782,8 @@ fn run_command_exe(command: &str) -> &str {
     }
 }
 
-/// Verify the Run entry actually exists AND points to an existing `lumenrgb.exe`.
-pub fn is_startup_enabled() -> bool {
+/// Verify the HKCU Run entry exists AND points to an existing `lumenrgb.exe`.
+fn is_registry_startup_enabled() -> bool {
     unsafe {
         let mut size: u32 = 0;
         if RegGetValueW(
@@ -1511,35 +1816,11 @@ pub fn is_startup_enabled() -> bool {
         let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         let command = String::from_utf16_lossy(&buf[..end]);
         let exe = run_command_exe(&command);
-        if exe.is_empty() {
-            return false;
-        }
-        let path = Path::new(exe);
-        let is_lumen_exe = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(|name| {
-                name.eq_ignore_ascii_case("lumenrgb.exe") || name.eq_ignore_ascii_case("lumen.exe")
-            })
-            .unwrap_or(false);
-        if !is_lumen_exe {
-            return false;
-        }
-        if path.exists() {
-            return true;
-        }
-        std::env::current_exe()
-            .map(|cur| cur == path)
-            .unwrap_or(false)
+        is_valid_lumen_exe(exe)
     }
 }
 
-/// Backwards-compatible name for `is_startup_enabled`.
-pub fn startup_enabled() -> bool {
-    is_startup_enabled()
-}
-
-pub fn set_startup_enabled(enabled: bool) -> bool {
+fn set_registry_startup_enabled(enabled: bool) -> bool {
     unsafe {
         let mut hkey = HKEY::default();
         if RegOpenKeyExW(
@@ -1573,6 +1854,59 @@ pub fn set_startup_enabled(enabled: bool) -> bool {
     }
 }
 
+pub fn startup_status() -> StartupStatus {
+    if is_elevated_startup_task_enabled() {
+        StartupStatus {
+            enabled: true,
+            elevated: true,
+        }
+    } else if is_registry_startup_enabled() {
+        StartupStatus {
+            enabled: true,
+            elevated: false,
+        }
+    } else {
+        StartupStatus {
+            enabled: false,
+            elevated: false,
+        }
+    }
+}
+
+pub fn is_startup_enabled() -> bool {
+    startup_status().enabled
+}
+
+/// Backwards-compatible name for `is_startup_enabled`.
+#[allow(dead_code)]
+pub fn startup_enabled() -> bool {
+    is_startup_enabled()
+}
+
+/// Configure Windows logon startup:
+/// - When elevated, registers a `HighestAvailable` Scheduled Task (so PawnIO SMBus
+///   RAM RGB works automatically at logon with zero UAC prompt) and removes any
+///   redundant `HKCU\...\Run` entry.
+/// - When running as a standard user, writes `HKCU\...\Run\LumenRGB`.
+/// - When disabling, removes both the Scheduled Task and registry values.
+pub fn set_startup_enabled(enabled: bool) -> bool {
+    if enabled {
+        if is_process_elevated() && create_elevated_startup_task() {
+            let _ = set_registry_startup_enabled(false);
+            return true;
+        }
+        set_registry_startup_enabled(true)
+    } else {
+        let reg_ok = set_registry_startup_enabled(false);
+        if is_elevated_startup_task_enabled() {
+            let task_ok = delete_elevated_startup_task();
+            reg_ok && task_ok
+        } else {
+            reg_ok
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Shared runtime state between the engine thread, telemetry thread and UI
 // ---------------------------------------------------------------------------
@@ -1603,6 +1937,7 @@ pub struct Shared {
     pub identify_zone: Mutex<Option<(String, Instant)>>,
     pub rescan: AtomicBool,
     pub export_diag: AtomicBool,
+    pub suspended: AtomicBool,
     pub quit: AtomicBool,
 }
 
@@ -1627,6 +1962,7 @@ impl Shared {
             identify_zone: Mutex::new(None),
             rescan: AtomicBool::new(false),
             export_diag: AtomicBool::new(false),
+            suspended: AtomicBool::new(false),
             quit: AtomicBool::new(false),
         }
     }
@@ -1774,7 +2110,42 @@ impl Shared {
 
 #[cfg(test)]
 mod tests {
-    use super::{next_star_prompt_unix, AppState, PersistedConfig};
+    use super::{
+        build_elevated_startup_task_xml, decode_schtasks_xml, extract_xml_tag,
+        next_star_prompt_unix, AppState, PersistedConfig,
+    };
+    use std::path::Path;
+
+    #[test]
+    fn elevated_startup_task_xml_escapes_paths_and_sets_highest_run_level() {
+        let exe = Path::new(r"C:\Program Files\Lumen & RGB\lumenrgb.exe");
+        let xml = build_elevated_startup_task_xml("S-1-5-21-1000-2000-3000-1001", exe);
+        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>"));
+        assert!(xml.contains("<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>"));
+        assert!(xml.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(xml.contains("<Arguments>--tray</Arguments>"));
+        assert!(xml.contains("Lumen &amp; RGB\\lumenrgb.exe"));
+        assert_eq!(
+            extract_xml_tag(&xml, "Command").as_deref(),
+            Some(r"C:\Program Files\Lumen & RGB\lumenrgb.exe")
+        );
+        assert_eq!(
+            extract_xml_tag(&xml, "RunLevel").as_deref(),
+            Some("HighestAvailable")
+        );
+
+        // Verify UTF-16 LE decoding round-trip (as emitted by schtasks /Query /XML).
+        let mut utf16 = vec![0xFFu8, 0xFEu8];
+        for u in xml.encode_utf16() {
+            utf16.extend_from_slice(&u.to_le_bytes());
+        }
+        let decoded = decode_schtasks_xml(&utf16);
+        assert_eq!(
+            extract_xml_tag(&decoded, "Command").as_deref(),
+            Some(r"C:\Program Files\Lumen & RGB\lumenrgb.exe")
+        );
+    }
 
     #[test]
     fn star_prompt_cooldown_randomizes_within_4_to_5_hours() {

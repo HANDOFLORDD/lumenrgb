@@ -254,10 +254,10 @@
                 <option value="20">20</option>
               </select>
             </label>
-            <label class="inline-switch" title="Launch LumenRGB silently in system tray at Windows logon">
+            <label class="inline-switch" id="hw-startup-wrap" title="Launch LumenRGB silently in system tray at Windows logon (registers an elevated task when run as Administrator so PawnIO RAM RGB works automatically)">
               <input type="checkbox" id="hw-startup" />
               <span class="switch-track"></span>
-              <span class="switch-text">START AT LOGON</span>
+              <span class="switch-text" id="hw-startup-text">START AT LOGON</span>
             </label>
             <button class="btn-outline" id="btn-export-report" title="Copy a privacy-scrubbed USB VID:PID report for GitHub device requests">EXPORT REPORT</button>
             <button class="btn-outline" id="btn-rescan">RESCAN BUS</button>
@@ -280,6 +280,7 @@
           <div class="hw-engine-strip">
             <div class="hw-engine-meta">
               <span class="hw-meta-pill" id="hw-pawnio-status">SMBus: Checking...</span>
+              <button class="btn-outline btn-admin" id="btn-run-admin" hidden title="Restart LumenRGB as Administrator so PawnIO can detect and control SMBus RGB RAM">RUN AS ADMIN</button>
               <span class="hw-meta-pill" id="hw-plugins-status">Plugins: 0</span>
               <span class="hw-meta-pill" id="hw-openrgb-status">OpenRGB Bridge: Off</span>
             </div>

@@ -69,7 +69,7 @@ Tired of installing **five bloated RGB suites** (Armoury Crate, Corsair iCUE, Ra
 
 ## Quick Start (30 Seconds)
 
-1. **Download** `LumenRGB-v2.0.1-win64-portable.zip` from [**GitHub Releases**](https://github.com/HANDOFLORDD/lumenrgb/releases/latest) — or install in 1 click from the [**Rustyard Store**](https://rustyard.store/apps/lumenrgb/) — and extract `lumenrgb.exe`.
+1. **Download** `LumenRGB-v2.1.0-win64-portable.zip` from [**GitHub Releases**](https://github.com/HANDOFLORDD/lumenrgb/releases/latest) — or install in 1 click from the [**Rustyard Store**](https://rustyard.store/apps/lumenrgb/) — and extract `lumenrgb.exe`.
 2. **Close conflicting vendor RGB apps** (Armoury Crate, iCUE, Synapse, MSI Center, SignalRGB) so they do not contend for USB HID or SMBus ports.
 3. **Run `lumenrgb.exe`** — LumenRGB automatically detects your connected RGB hardware. Choose any of the **24 built-in scenes** and your entire desk synchronizes immediately.
 4. **Or install via Scoop (CLI):**
@@ -78,7 +78,7 @@ Tired of installing **five bloated RGB suites** (Armoury Crate, Corsair iCUE, Ra
    scoop install handoflordd/lumenrgb
    ```
 
-> **Have DDR4/DDR5 RGB RAM?** Install [**PawnIO**](https://pawnio.eu/) once (free, Microsoft-signed, anti-cheat-safe SMBus driver), then **run LumenRGB as administrator** (PawnIO is not detected otherwise) and click **Rescan Bus** in its Hardware tab. All USB motherboards, fan hubs, AIOs, keyboards, mice, and light strips work out of the box without PawnIO.
+> **Have DDR4/DDR5 RGB RAM?** Install [**PawnIO**](https://pawnio.eu/) once (free, Microsoft-signed, anti-cheat-safe SMBus driver), then **run LumenRGB as Administrator** (or click **RUN AS ADMIN** in the Hardware tab). Enabling **Start at Logon** while running as Administrator registers a silent elevated Windows Scheduled Task (`HighestAvailable`, zero UAC prompt) so PawnIO RAM RGB works automatically after every reboot. All USB motherboards, fan hubs, AIOs, keyboards, mice, and light strips work out of the box without PawnIO or admin rights.
 
 ---
 

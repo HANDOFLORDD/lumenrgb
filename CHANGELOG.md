@@ -2,6 +2,19 @@
 
 All notable changes to **LumenRGB** are documented in this file.
 
+## [2.1.0] — 2027-01-01
+
+Huge thanks to **@P13rlU** for detailed hardware testing on Gigabyte X870 AORUS Elite WiFi7 + Kingston Fury DDR5 and contributing PRs [#8](https://github.com/HANDOFLORDD/lumenrgb/pull/8) & [#10](https://github.com/HANDOFLORDD/lumenrgb/pull/10)!
+
+### Hardware Reliability, Power Events & UX Fixes
+- **Kingston Fury DDR5/DDR4 SMBus retries & 12-LED support ([#1](https://github.com/HANDOFLORDD/lumenrgb/issues/1), [#3](https://github.com/HANDOFLORDD/lumenrgb/issues/3), PR [#8](https://github.com/HANDOFLORDD/lumenrgb/pull/8)):** Added escalating backoff retries (30/60/90 ms, releasing the global SMBus mutex between attempts), 10 ms transaction delays, two-pass stick detection, guaranteed RAM frame retry when throttled by the 100 ms Fury interval (fixing `last_ram` gate timing so static blackout/color frames are never dropped), and raised the `ram1`/`ram2` LED cap from 8 to 16 so all 12 DDR5 LEDs illuminate cleanly.
+- **Event-driven Windows shutdown, logoff & sleep LED blackout ([#7](https://github.com/HANDOFLORDD/lumenrgb/issues/7)):** Added a zero-CPU hidden top-level Win32 power watcher (`WM_QUERYENDSESSION`, `WM_ENDSESSION`, `WM_POWERBROADCAST` `PBT_APMSUSPEND`) that works even while closed to the tray — parking the render engine, turning off all LEDs cleanly within a bounded 900 ms window, restoring lighting if shutdown is cancelled, and automatically re-opening hardware on wake (`PBT_APMRESUMEAUTOMATIC` / `PBT_APMRESUMESUSPEND`).
+- **Elevated logon autostart for PawnIO RAM RGB ([#6](https://github.com/HANDOFLORDD/lumenrgb/issues/6)):** Enabling **Start at Logon** while running as Administrator now registers a silent `HighestAvailable` Windows Task Scheduler logon task (battery-friendly, unlimited runtime, zero UAC prompt, deduplicated against `HKCU\...\Run`) so SMBus RAM RGB works automatically after reboot. Standard-user mode cleanly falls back to `HKCU\...\Run`.
+- **Clear PawnIO elevation status & one-click Run as Admin ([#2](https://github.com/HANDOFLORDD/lumenrgb/issues/2), PR [#8](https://github.com/HANDOFLORDD/lumenrgb/pull/8)):** Distinguishes *"PawnIO not installed"* from *"PawnIO installed — run as Administrator for SMBus RAM RGB"*, adds a one-click **RUN AS ADMIN** button with seamless `--replace` single-instance handoff when PawnIO is detected on disk without elevation, and updates `README.md` + `docs/PAWNIO_MODULES.md`.
+- **Studio Color Grading Palette editing ([#4](https://github.com/HANDOFLORDD/lumenrgb/issues/4), PR [#8](https://github.com/HANDOFLORDD/lumenrgb/pull/8)):** Fixed stale effect config closures in palette color stop handlers and made the entire stop chip clickable to open the color picker.
+- **HID LampArray quit blackout ([#5](https://github.com/HANDOFLORDD/lumenrgb/issues/5), PR [#8](https://github.com/HANDOFLORDD/lumenrgb/pull/8)):** Kept HID LampArray devices (e.g., GIGABYTE `048D:5711`) in host-controlled mode after blackout on quit so device firmware does not relight LEDs.
+- **Hardware tab FPS limit selector ([#9](https://github.com/HANDOFLORDD/lumenrgb/issues/9), PR [#10](https://github.com/HANDOFLORDD/lumenrgb/pull/10)):** Added persistent `FPS LIMIT` dropdown (`60 / 45 / 30 / 20`, default `60`) in the Hardware tab to control dynamic engine frame pacing at runtime.
+
 ## [2.0.1] — 2026-12-27
 
 - **Animated In-App GitHub Star Prompt:** Added a non-intrusive, strictly local floating copper pill inside the LumenRGB Studio window with smooth spring entrance, specular sheen sweep, and hover pause. Appears after 60s of visible Studio usage, repeats gently every 4–5 hours across restarts/reboots via `%APPDATA%\LumenRGB\config.json`, and stops permanently once starred (opens GitHub strictly on click via `ShellExecuteW`, zero telemetry or background networking).

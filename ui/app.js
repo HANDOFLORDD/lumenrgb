@@ -55,6 +55,9 @@
     lights_out: false,
     sync_keyboard_with_pc: true,
     launch_on_startup: false,
+    startup_elevated: false,
+    is_elevated: false,
+    pawnio_installed: false,
     fps_limit: 60,
     openrgb_bridge: false,
     openrgb_status: 'Disabled',
@@ -1263,6 +1266,16 @@
 
     const startupCb = document.getElementById('hw-startup');
     startupCb.checked = !!state.launch_on_startup;
+    const startupTxt = document.getElementById('hw-startup-text');
+    if (startupTxt) {
+      startupTxt.textContent = (state.launch_on_startup && state.startup_elevated)
+        ? 'START AT LOGON (ADMIN)'
+        : 'START AT LOGON';
+    }
+    const adminBtn = document.getElementById('btn-run-admin');
+    if (adminBtn) {
+      adminBtn.hidden = !(state.pawnio_installed && !state.is_elevated);
+    }
     document.getElementById('hw-fps').value = String(state.fps_limit || 60);
 
     const openrgbCb = document.getElementById('hw-openrgb');
@@ -1304,10 +1317,29 @@
 
   function setupHardwareControls() {
     document.getElementById('hw-startup').addEventListener('change', (e) => {
-      state.launch_on_startup = e.target.checked;
-      postIpc({ type: 'set_startup', enabled: e.target.checked });
-      showToast(e.target.checked ? 'LOGON AUTOSTART ENABLED' : 'LOGON AUTOSTART DISABLED');
+      const want = e.target.checked;
+      state.launch_on_startup = want;
+      postIpc({ type: 'set_startup', enabled: want });
+      if (want) {
+        if (state.is_elevated) {
+          showToast('ELEVATED LOGON AUTOSTART ENABLED (PAWNIO READY)');
+        } else if (state.pawnio_installed) {
+          showToast('AUTOSTART ENABLED · RUN AS ADMIN & RE-TOGGLE FOR RAM RGB');
+        } else {
+          showToast('LOGON AUTOSTART ENABLED');
+        }
+      } else {
+        showToast('LOGON AUTOSTART DISABLED');
+      }
     });
+
+    const adminBtn = document.getElementById('btn-run-admin');
+    if (adminBtn) {
+      adminBtn.addEventListener('click', () => {
+        postIpc({ type: 'relaunch_as_admin' });
+        showToast('REQUESTING ADMINISTRATOR ELEVATION...');
+      });
+    }
 
     document.getElementById('hw-fps').addEventListener('change', (e) => {
       const fps = Number(e.target.value);

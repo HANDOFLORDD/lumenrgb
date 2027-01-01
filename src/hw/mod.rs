@@ -110,17 +110,14 @@ impl HardwareManager {
             } else {
                 format!("Active ({}) · {sticks} RAM module(s)", self.ram.bus_name)
             }
-        } else if self.ram.pawnio_error.to_ascii_lowercase().contains("load failed")
-            || self.ram.pawnio_error.to_ascii_lowercase().contains("pawnio")
-        {
-            format!(
-                "PawnIO not found or not loadable: {} (optional — only needed for SMBus RAM RGB). If PawnIO is installed, run LumenRGB as administrator",
-                self.ram.pawnio_error
-            )
+        } else if !ene_ram::is_pawnio_dll_installed() {
+            "PawnIO not installed (optional — only needed for SMBus RAM RGB)".into()
+        } else if !crate::state::is_process_elevated() {
+            "PawnIO installed — run as Administrator for SMBus RAM RGB".into()
         } else if self.ram.pawnio_error.is_empty() {
             "Unavailable".into()
         } else {
-            self.ram.pawnio_error.clone()
+            format!("PawnIO error: {}", self.ram.pawnio_error)
         }
     }
 
@@ -128,6 +125,16 @@ impl HardwareManager {
     /// chassis zones and the dynamic `universal_devices` list).
     pub fn sync_into_state(&self, st: &mut AppState) -> bool {
         let mut changed = false;
+        let pawnio_installed = ene_ram::is_pawnio_dll_installed();
+        let elevated = crate::state::is_process_elevated();
+        if st.pawnio_installed != pawnio_installed {
+            st.pawnio_installed = pawnio_installed;
+            changed = true;
+        }
+        if st.is_elevated != elevated {
+            st.is_elevated = elevated;
+            changed = true;
+        }
 
         let mut apply = |zone: &mut ZoneConfig,
                          label: Option<String>,

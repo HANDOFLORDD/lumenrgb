@@ -7,7 +7,8 @@ mod state;
 
 use std::collections::HashSet;
 use std::ffi::c_void;
-use std::sync::atomic::Ordering;
+use std::os::windows::ffi::OsStrExt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -20,7 +21,7 @@ use hw::HardwareManager;
 use sensors::{init_com, process_working_set_mb, AmbientSensor, AudioSensor, NvmlGpu};
 use state::{
     builtin_profiles, current_unix_secs, next_star_prompt_unix, normalize_fps, normalize_gamma,
-    set_startup_enabled, startup_enabled, AppState, EffectConfig, Profile, Shared,
+    set_startup_enabled, startup_status, AppState, EffectConfig, Profile, Shared,
 };
 
 use tao::dpi::{LogicalSize, PhysicalPosition};
@@ -33,15 +34,48 @@ use tray_icon::{
 };
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, WAIT_OBJECT_0,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
+    WAIT_OBJECT_0, WPARAM,
 };
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
-    INFINITE,
+    CreateEventW, CreateMutexW, OpenEventW, SetEvent, SetProcessShutdownParameters,
+    WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+    GetWindowLongPtrW, PostMessageW, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
+    TranslateMessage, CREATESTRUCTW, GWLP_USERDATA, MSG, PBT_APMRESUMEAUTOMATIC,
+    PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, SW_SHOWNORMAL, WINDOW_EX_STYLE, WM_CLOSE, WM_DESTROY,
+    WM_ENDSESSION, WM_NCCREATE, WM_POWERBROADCAST, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
+};
+
+/// Relaunches the current `lumenrgb.exe` elevated via Windows UAC (`runas`) with
+/// `--replace` so the new elevated instance seamlessly takes over once we exit.
+fn relaunch_as_admin() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let wide_exe: Vec<u16> = exe
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let res = unsafe {
+        ShellExecuteW(
+            Some(HWND::default()),
+            w!("runas"),
+            PCWSTR(wide_exe.as_ptr()),
+            w!("--replace"),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    (res.0 as usize) > 32
+}
 
 /// Opens the official LumenRGB GitHub repository in the user's default browser
 /// strictly on explicit user click (hardcoded URL, zero shell execution, off UI thread).
@@ -86,6 +120,8 @@ enum UserEvent {
     Menu(String),
     /// Raw JSON message from window.ipc.postMessage.
     Ipc(String),
+    /// Windows session ending (`WM_ENDSESSION`) — exit cleanly after blackout.
+    PowerExit,
 }
 
 // ---------------------------------------------------------------------------
@@ -161,12 +197,15 @@ struct HwSlot {
     latest: Option<(Frame, bool)>,
     reopen: bool,
     export_diag: bool,
+    blackout_req: u64,
+    blackout_done: u64,
     stop: bool,
 }
 
 struct HwQueue {
     slot: Mutex<HwSlot>,
     cv: Condvar,
+    done_cv: Condvar,
 }
 
 impl HwQueue {
@@ -174,6 +213,7 @@ impl HwQueue {
         Self {
             slot: Mutex::new(HwSlot::default()),
             cv: Condvar::new(),
+            done_cv: Condvar::new(),
         }
     }
 
@@ -206,11 +246,40 @@ impl HwQueue {
         self.cv.notify_one();
     }
 
+    /// Request an immediate hardware blackout (used on Windows shutdown, logoff
+    /// and sleep) and wait up to `timeout` for all devices to finish turning off.
+    fn blackout_and_wait(&self, timeout: Duration) {
+        let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if s.stop {
+            return;
+        }
+        s.latest = None;
+        s.blackout_req = s.blackout_req.wrapping_add(1);
+        let target = s.blackout_req;
+        self.cv.notify_one();
+
+        let deadline = Instant::now() + timeout;
+        while s.blackout_done != target && !s.stop {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let (guard, wait_res) = self
+                .done_cv
+                .wait_timeout(s, rem)
+                .unwrap_or_else(|e| e.into_inner());
+            s = guard;
+            if wait_res.timed_out() {
+                break;
+            }
+        }
+    }
+
     fn stop(&self) {
         let mut s = self.slot.lock().unwrap_or_else(|e| e.into_inner());
         s.stop = true;
         s.latest = None;
         self.cv.notify_one();
+        self.done_cv.notify_all();
     }
 }
 
@@ -228,11 +297,17 @@ fn hardware_main(shared: Arc<Shared>, queue: Arc<HwQueue>) {
     let mut last_ram = Instant::now() - Duration::from_secs(1);
     let mut last_panel_key: Option<PanelFrameKey> = None;
     let mut last_ram_key: Option<RamFrameKey> = None;
+    let mut last_blackout: u64 = 0;
 
     loop {
-        let (reopen, export_diag, job) = {
+        let (reopen, export_diag, blackout_target, job) = {
             let mut slot = queue.slot.lock().unwrap_or_else(|e| e.into_inner());
-            while slot.latest.is_none() && !slot.reopen && !slot.export_diag && !slot.stop {
+            while slot.latest.is_none()
+                && !slot.reopen
+                && !slot.export_diag
+                && !slot.stop
+                && slot.blackout_req == last_blackout
+            {
                 slot = queue.cv.wait(slot).unwrap_or_else(|e| e.into_inner());
             }
             if slot.stop {
@@ -244,11 +319,30 @@ fn hardware_main(shared: Arc<Shared>, queue: Arc<HwQueue>) {
             }
             let reopen = slot.reopen;
             let export_diag = slot.export_diag;
+            let blackout_target = slot.blackout_req;
             slot.reopen = false;
             slot.export_diag = false;
-            let job = slot.latest.take();
-            (reopen, export_diag, job)
+            let job = if blackout_target != last_blackout {
+                slot.latest = None;
+                None
+            } else {
+                slot.latest.take()
+            };
+            (reopen, export_diag, blackout_target, job)
         };
+
+        if blackout_target != last_blackout {
+            if let Some(h) = hw.as_mut() {
+                let _ = h.send_blackout();
+            }
+            last_panel_key = None;
+            last_ram_key = None;
+            last_blackout = blackout_target;
+            let mut slot = queue.slot.lock().unwrap_or_else(|e| e.into_inner());
+            slot.blackout_done = blackout_target;
+            queue.done_cv.notify_all();
+            continue;
+        }
 
         if reopen {
             drop(hw.take());
@@ -292,15 +386,18 @@ fn hardware_main(shared: Arc<Shared>, queue: Arc<HwQueue>) {
                     && (send_ram_now || last_ram_key.as_ref() != Some(&ram_key))
                 {
                     let _ = h.send_ram_frame(&frame);
-                    last_ram = Instant::now();
                     if h.ram_frame_throttled() {
-                        // Dropped by the RAM rate limit: a static frame (e.g. lights off) would
-                        // never be re-sent, so queue it again instead of remembering it.
-                        // `false`: only the RAM is re-checked; forcing would also re-send
-                        // every other panel on each retry.
-                        std::thread::sleep(Duration::from_millis(25));
-                        queue.submit_if_idle(frame.clone(), false);
+                        // Dropped by the RAM rate limit (e.g. Fury 100 ms interval):
+                        // keep `last_ram` and `last_ram_key` untouched so the re-queued
+                        // static frame passes the 40 ms gate and retries until sent.
+                        if !shared.quit.load(Ordering::SeqCst)
+                            && !shared.suspended.load(Ordering::SeqCst)
+                        {
+                            std::thread::sleep(Duration::from_millis(25));
+                            queue.submit_if_idle(frame.clone(), false);
+                        }
                     } else {
+                        last_ram = Instant::now();
                         last_ram_key = Some(ram_key);
                     }
                 }
@@ -310,13 +407,187 @@ fn hardware_main(shared: Arc<Shared>, queue: Arc<HwQueue>) {
 }
 
 // ---------------------------------------------------------------------------
+// Event-driven Windows shutdown / logoff / sleep LED blackout watcher (#7)
+// ---------------------------------------------------------------------------
+
+const POWER_BLACKOUT_TIMEOUT: Duration = Duration::from_millis(900);
+
+struct PowerWatcherCtx {
+    shared: Arc<Shared>,
+    hw_queue: Arc<HwQueue>,
+    proxy: EventLoopProxy<UserEvent>,
+    blackout_sent: bool,
+}
+
+impl PowerWatcherCtx {
+    fn trigger_suspend_blackout(&mut self) {
+        self.shared.suspended.store(true, Ordering::SeqCst);
+        self.shared.notify_engine();
+        if !self.blackout_sent {
+            self.hw_queue.blackout_and_wait(POWER_BLACKOUT_TIMEOUT);
+            self.blackout_sent = true;
+        }
+        if self.shared.has_pending_save() {
+            let _ = self.shared.save_now();
+        }
+    }
+
+    fn resume_after_suspend(&mut self, rescan_hardware: bool) {
+        self.blackout_sent = false;
+        if self.shared.suspended.swap(false, Ordering::SeqCst) {
+            if rescan_hardware {
+                self.shared.rescan.store(true, Ordering::SeqCst);
+            }
+            self.shared.notify_engine();
+        }
+    }
+}
+
+unsafe extern "system" fn power_watcher_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_NCCREATE => {
+            let cs = &*(lparam.0 as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        WM_QUERYENDSESSION => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PowerWatcherCtx;
+            if !ptr.is_null() {
+                let ctx = &mut *ptr;
+                let _ = ShutdownBlockReasonCreate(hwnd, w!("Turning off RGB LEDs"));
+                ctx.trigger_suspend_blackout();
+                let _ = ShutdownBlockReasonDestroy(hwnd);
+            }
+            return LRESULT(1);
+        }
+        WM_ENDSESSION => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PowerWatcherCtx;
+            if !ptr.is_null() {
+                let ctx = &mut *ptr;
+                if wparam.0 != 0 {
+                    ctx.trigger_suspend_blackout();
+                    ctx.shared.quit.store(true, Ordering::SeqCst);
+                    ctx.shared.notify_engine();
+                    ctx.shared.notify_persistence();
+                    let _ = ctx.proxy.send_event(UserEvent::PowerExit);
+                } else {
+                    // User cancelled shutdown/logoff — restore lighting cleanly.
+                    ctx.resume_after_suspend(false);
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_POWERBROADCAST => {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PowerWatcherCtx;
+            if !ptr.is_null() {
+                let ctx = &mut *ptr;
+                let event = wparam.0 as u32;
+                if event == PBT_APMSUSPEND {
+                    ctx.trigger_suspend_blackout();
+                    return LRESULT(1);
+                } else if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
+                    // Re-open USB HID / SMBus devices after sleep so LEDs recover cleanly.
+                    ctx.resume_after_suspend(true);
+                    return LRESULT(1);
+                }
+            }
+            return LRESULT(1);
+        }
+        WM_CLOSE => {
+            let _ = DestroyWindow(hwnd);
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut PowerWatcherCtx;
+            if !ptr.is_null() {
+                drop(Box::from_raw(ptr));
+            }
+            PostQuitMessage(0);
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+/// Spawns a zero-CPU, event-driven hidden top-level Win32 window thread that
+/// receives `WM_QUERYENDSESSION`, `WM_ENDSESSION`, and `WM_POWERBROADCAST`
+/// even while the Studio UI window is closed to the system tray.
+fn spawn_power_watcher(
+    shared: Arc<Shared>,
+    hw_queue: Arc<HwQueue>,
+    proxy: EventLoopProxy<UserEvent>,
+    hwnd_slot: Arc<AtomicUsize>,
+) {
+    let _ = std::thread::Builder::new()
+        .name("lumenrgb-power".into())
+        .spawn(move || unsafe {
+            let _ = SetProcessShutdownParameters(0x280, 0);
+            let hinst: HINSTANCE = GetModuleHandleW(None)
+                .map(|m| m.into())
+                .unwrap_or_default();
+            let class_name = w!("LumenRGBPowerWatcher");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(power_watcher_wndproc),
+                hInstance: hinst,
+                lpszClassName: class_name,
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+
+            let ctx = Box::into_raw(Box::new(PowerWatcherCtx {
+                shared,
+                hw_queue,
+                proxy,
+                blackout_sent: false,
+            }));
+
+            // Top-level invisible WS_OVERLAPPED window (NOT HWND_MESSAGE) so
+            // Windows delivers system shutdown, logoff, and power broadcasts.
+            let hwnd = match CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class_name,
+                w!("LumenRGBPowerWatcher"),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(hinst),
+                Some(ctx as *const c_void),
+            ) {
+                Ok(h) if !h.0.is_null() => h,
+                _ => {
+                    drop(Box::from_raw(ctx));
+                    return;
+                }
+            };
+
+            hwnd_slot.store(hwnd.0 as usize, Ordering::SeqCst);
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            hwnd_slot.store(0, Ordering::SeqCst);
+        });
+}
+
+// ---------------------------------------------------------------------------
 // Background threads: RGB engine, telemetry, persistence
 // ---------------------------------------------------------------------------
 
-fn engine_main(shared: Arc<Shared>, done_tx: Sender<()>) {
+fn engine_main(shared: Arc<Shared>, queue: Arc<HwQueue>, done_tx: Sender<()>) {
     init_com();
 
-    let queue = Arc::new(HwQueue::new());
     let hw_handle: Option<JoinHandle<()>> = {
         let q = queue.clone();
         let s = shared.clone();
@@ -353,6 +624,23 @@ fn engine_main(shared: Arc<Shared>, done_tx: Sender<()>) {
     loop {
         if shared.quit.load(Ordering::SeqCst) {
             break;
+        }
+
+        // System shutting down, logging off, or sleeping: park at 0% CPU so no
+        // dynamic effect frame can overwrite the hardware blackout.
+        if shared.suspended.load(Ordering::SeqCst) {
+            if shared.measured_fps() != 0 {
+                shared.set_measured_fps(0);
+            }
+            fps_frames = 0;
+            fps_window_start = Instant::now();
+            let mut g = shared.wake_mu.lock().unwrap_or_else(|e| e.into_inner());
+            while shared.suspended.load(Ordering::SeqCst) && !shared.quit.load(Ordering::SeqCst) {
+                g = shared.wake_cv.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+            drop(g);
+            dirty = true;
+            continue;
         }
 
         // Hardware rescan / diagnostics export request from UI / tray.
@@ -496,6 +784,7 @@ fn engine_main(shared: Arc<Shared>, done_tx: Sender<()>) {
             let mut g = shared.wake_mu.lock().unwrap_or_else(|e| e.into_inner());
             while *g == last_gen
                 && !shared.quit.load(Ordering::SeqCst)
+                && !shared.suspended.load(Ordering::SeqCst)
                 && !shared.rescan.load(Ordering::SeqCst)
                 && !shared.export_diag.load(Ordering::SeqCst)
                 && shared.active_identify().is_none()
@@ -844,6 +1133,7 @@ struct App {
     last_frame_push: Instant,
     force_state: bool,
     engine_done: Option<Receiver<()>>,
+    power_hwnd: Arc<AtomicUsize>,
     shutting_down: bool,
 }
 
@@ -854,6 +1144,7 @@ impl App {
         tray: Option<TrayIcon>,
         menu: Option<Menu>,
         engine_done: Receiver<()>,
+        power_hwnd: Arc<AtomicUsize>,
     ) -> Self {
         Self {
             shared,
@@ -866,6 +1157,7 @@ impl App {
             last_frame_push: Instant::now() - Duration::from_secs(1),
             force_state: false,
             engine_done: Some(engine_done),
+            power_hwnd,
             shutting_down: false,
         }
     }
@@ -978,6 +1270,18 @@ impl App {
 
         self.close_window();
         self.tray = None;
+
+        let raw_hwnd = self.power_hwnd.swap(0, Ordering::SeqCst);
+        if raw_hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(raw_hwnd as *mut c_void)),
+                    WM_CLOSE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
     }
 
     fn tick(&mut self) {
@@ -1088,6 +1392,11 @@ impl App {
             "export_hardware_report" => {
                 self.shared.export_diag.store(true, Ordering::SeqCst);
                 self.shared.notify_engine();
+            }
+            "relaunch_as_admin" => {
+                if relaunch_as_admin() {
+                    self.shutdown();
+                }
             }
             "star_prompt_shown" | "star_prompt_dismiss" => {
                 let now_unix = current_unix_secs();
@@ -1347,7 +1656,9 @@ impl App {
                             let enabled =
                                 msg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
                             let _ = set_startup_enabled(enabled);
-                            st.launch_on_startup = startup_enabled();
+                            let s = startup_status();
+                            st.launch_on_startup = s.enabled;
+                            st.startup_elevated = s.elevated;
                             state_changed = true;
                         }
                         _ => {}
@@ -1423,6 +1734,7 @@ fn main() {
     let list_supported = args.iter().any(|a| a == "--list-supported");
     let test_hw = args.iter().any(|a| a == "--test-hw");
     let start_in_tray = args.iter().any(|a| a == "--tray");
+    let replace_existing = args.iter().any(|a| a == "--replace");
 
     if show_version || show_help || list_supported || test_hw {
         unsafe {
@@ -1444,8 +1756,27 @@ fn main() {
     // launch never races ahead of the event's creation.
     let show_event_name = w!("Local\\LumenRGBShowEvent");
     let show_event = unsafe { CreateEventW(None, false, false, show_event_name) };
-    let instance_mutex =
+    let mut instance_mutex =
         unsafe { CreateMutexW(None, false, w!("Local\\LumenRGBSingleInstance")) };
+    if replace_existing
+        && instance_mutex.is_ok()
+        && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS
+    {
+        // Elevated handoff: wait briefly for the previous non-elevated instance to exit.
+        for _ in 0..60 {
+            if let Ok(h) = instance_mutex {
+                unsafe {
+                    let _ = CloseHandle(h);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            instance_mutex =
+                unsafe { CreateMutexW(None, false, w!("Local\\LumenRGBSingleInstance")) };
+            if instance_mutex.is_ok() && unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+                break;
+            }
+        }
+    }
     if instance_mutex.is_ok() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         let mut signaled = false;
         for _ in 0..50 {
@@ -1472,15 +1803,18 @@ fn main() {
 
     let state = AppState::load();
     let shared = Arc::new(Shared::new(state));
+    let hw_queue = Arc::new(HwQueue::new());
+    let power_hwnd = Arc::new(AtomicUsize::new(0));
 
     let (engine_done_tx, engine_done_rx) = mpsc::channel::<()>();
 
-    // Engine thread (60 FPS RGB output + parked zero-CPU mode + HW thread).
+    // Engine thread (dynamic RGB output + parked zero-CPU mode + HW thread).
     {
         let s = shared.clone();
+        let q = hw_queue.clone();
         let _ = std::thread::Builder::new()
             .name("lumenrgb-engine".into())
-            .spawn(move || engine_main(s, engine_done_tx));
+            .spawn(move || engine_main(s, q, engine_done_tx));
     }
     // Telemetry thread (300 ms RAM, 2 s NVML GPU temp with retry).
     {
@@ -1525,8 +1859,16 @@ fn main() {
             });
     }
 
+    // Event-driven shutdown, logoff and sleep LED blackout watcher (#7).
+    spawn_power_watcher(
+        shared.clone(),
+        hw_queue.clone(),
+        proxy.clone(),
+        power_hwnd.clone(),
+    );
+
     let (tray, menu) = build_tray(proxy.clone());
-    let mut app = App::new(shared.clone(), proxy, tray, menu, engine_done_rx);
+    let mut app = App::new(shared.clone(), proxy, tray, menu, engine_done_rx, power_hwnd);
 
     event_loop.run(move |event, elwt, control_flow| {
         match event {
@@ -1553,6 +1895,9 @@ fn main() {
             }
             Event::UserEvent(UserEvent::Ipc(body)) => {
                 app.handle_ipc(elwt, &body);
+            }
+            Event::UserEvent(UserEvent::PowerExit) => {
+                app.shutdown();
             }
             Event::MainEventsCleared => {
                 if app.shared.quit.load(Ordering::SeqCst) {

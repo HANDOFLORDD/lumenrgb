@@ -267,6 +267,13 @@ fn trusted_pawnio_paths() -> Vec<PathBuf> {
     paths
 }
 
+/// Returns true when `PawnIOLib.dll` exists in one of the trusted Windows install paths.
+/// Used to distinguish "PawnIO is not installed" from "PawnIO is installed, but LumenRGB
+/// needs Administrator elevation to open the driver".
+pub fn is_pawnio_dll_installed() -> bool {
+    trusted_pawnio_paths().into_iter().any(|p| p.is_file())
+}
+
 impl EneRam {
     /// Load PawnIO, auto-select the host SMBus controller, and probe all 4
     /// supported RGB RAM families. Never panics if PawnIO or RAM is absent.
