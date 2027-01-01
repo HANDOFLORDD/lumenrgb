@@ -107,6 +107,13 @@ pub fn canonical_direction(direction: &str) -> &'static str {
     }
 }
 
+/// Engine frame-rate cap chosen in Hardware settings.
+pub const DEFAULT_FPS_LIMIT: u32 = 60;
+
+pub fn normalize_fps(fps: u32) -> u32 {
+    fps.clamp(15, 60)
+}
+
 pub fn normalize_gamma(gamma: f32) -> f32 {
     if gamma.is_finite() {
         gamma.clamp(1.0, 3.0)
@@ -1108,6 +1115,7 @@ pub struct AppState {
     pub lights_out: bool,
     pub sync_keyboard_with_pc: bool,
     pub launch_on_startup: bool,
+    pub fps_limit: u32,
     pub openrgb_bridge: bool,
     pub openrgb_status: String,
     pub pawnio_status: String,
@@ -1139,6 +1147,7 @@ impl Default for AppState {
             lights_out: false,
             sync_keyboard_with_pc: active.sync_keyboard_with_pc,
             launch_on_startup: is_startup_enabled(),
+            fps_limit: DEFAULT_FPS_LIMIT,
             openrgb_bridge: false,
             openrgb_status: "Disabled".into(),
             pawnio_status: "Checking...".into(),
@@ -1203,6 +1212,7 @@ struct PersistedConfig {
     lights_out: Option<bool>,
     sync_keyboard_with_pc: Option<bool>,
     openrgb_bridge: Option<bool>,
+    fps_limit: Option<u32>,
     disabled_extra_ids: Vec<String>,
     led_gamma: f32,
     pc_effect: Option<EffectConfig>,
@@ -1220,6 +1230,7 @@ impl Default for PersistedConfig {
             lights_out: None,
             sync_keyboard_with_pc: None,
             openrgb_bridge: None,
+            fps_limit: None,
             disabled_extra_ids: Vec::new(),
             led_gamma: DEFAULT_GAMMA,
             pc_effect: None,
@@ -1239,6 +1250,7 @@ impl PersistedConfig {
             lights_out: Some(state.lights_out),
             sync_keyboard_with_pc: Some(state.sync_keyboard_with_pc),
             openrgb_bridge: Some(state.openrgb_bridge),
+            fps_limit: Some(state.fps_limit),
             disabled_extra_ids: state.disabled_extra_ids.clone(),
             led_gamma: normalize_gamma(state.led_gamma),
             pc_effect: Some(state.pc_effect.clone()),
@@ -1384,6 +1396,9 @@ impl AppState {
         }
         if let Some(v) = saved.openrgb_bridge {
             state.openrgb_bridge = v;
+        }
+        if let Some(v) = saved.fps_limit {
+            state.fps_limit = normalize_fps(v);
         }
         state.disabled_extra_ids = saved.disabled_extra_ids;
         state.led_gamma = normalize_gamma(saved.led_gamma);

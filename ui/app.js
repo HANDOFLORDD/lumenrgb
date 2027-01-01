@@ -55,6 +55,7 @@
     lights_out: false,
     sync_keyboard_with_pc: true,
     launch_on_startup: false,
+    fps_limit: 60,
     openrgb_bridge: false,
     openrgb_status: 'Disabled',
     pawnio_status: 'Checking...',
@@ -1262,6 +1263,7 @@
 
     const startupCb = document.getElementById('hw-startup');
     startupCb.checked = !!state.launch_on_startup;
+    document.getElementById('hw-fps').value = String(state.fps_limit || 60);
 
     const openrgbCb = document.getElementById('hw-openrgb');
     if (openrgbCb) openrgbCb.checked = !!state.openrgb_bridge;
@@ -1305,6 +1307,13 @@
       state.launch_on_startup = e.target.checked;
       postIpc({ type: 'set_startup', enabled: e.target.checked });
       showToast(e.target.checked ? 'LOGON AUTOSTART ENABLED' : 'LOGON AUTOSTART DISABLED');
+    });
+
+    document.getElementById('hw-fps').addEventListener('change', (e) => {
+      const fps = Number(e.target.value);
+      state.fps_limit = fps;
+      postIpc({ type: 'set_fps_limit', fps });
+      showToast(`FPS LIMIT: ${fps}`);
     });
 
     document.getElementById('btn-rescan').addEventListener('click', () => {
