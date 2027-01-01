@@ -916,6 +916,7 @@ html, body {
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
+  cursor: pointer;
 }
 
 .stop-color-input {

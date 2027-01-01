@@ -296,8 +296,10 @@ fn hardware_main(shared: Arc<Shared>, queue: Arc<HwQueue>) {
                     if h.ram_frame_throttled() {
                         // Dropped by the RAM rate limit: a static frame (e.g. lights off) would
                         // never be re-sent, so queue it again instead of remembering it.
-                        std::thread::sleep(Duration::from_millis(10));
-                        queue.submit_if_idle(frame.clone(), true);
+                        // `false`: only the RAM is re-checked; forcing would also re-send
+                        // every other panel on each retry.
+                        std::thread::sleep(Duration::from_millis(25));
+                        queue.submit_if_idle(frame.clone(), false);
                     } else {
                         last_ram_key = Some(ram_key);
                     }

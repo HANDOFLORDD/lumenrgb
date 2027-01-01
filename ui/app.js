@@ -908,6 +908,7 @@
       cols.forEach((hex, idx) => {
         const chip = document.createElement('div');
         chip.className = 'stop-chip';
+        chip.title = 'Click to change color';
 
         const inp = document.createElement('input');
         inp.type = 'color';
@@ -935,6 +936,12 @@
 
         chip.appendChild(inp);
         chip.appendChild(hexSpan);
+        // Let the whole chip open the picker, not only the 20px swatch.
+        chip.addEventListener('click', (e) => {
+          if (e.target === inp || e.target.closest('.stop-del')) return;
+          if (inp.showPicker) inp.showPicker();
+          else inp.click();
+        });
 
         if (cols.length > 1) {
           const del = document.createElement('button');
