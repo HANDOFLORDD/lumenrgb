@@ -19,7 +19,7 @@ use effects::{
 use hw::HardwareManager;
 use sensors::{init_com, process_working_set_mb, AmbientSensor, AudioSensor, NvmlGpu};
 use state::{
-    builtin_profiles, current_unix_secs, next_star_prompt_unix, normalize_gamma,
+    builtin_profiles, current_unix_secs, next_star_prompt_unix, normalize_fps, normalize_gamma,
     set_startup_enabled, startup_enabled, AppState, EffectConfig, Profile, Shared,
 };
 
@@ -327,6 +327,10 @@ fn engine_main(shared: Arc<Shared>, done_tx: Sender<()>) {
 
     let mut fps_window_start = Instant::now();
     let mut fps_frames: u32 = 0;
+    let mut frame_target = {
+        let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        Duration::from_micros(1_000_000 / u64::from(normalize_fps(st.fps_limit)))
+    };
 
     loop {
         if shared.quit.load(Ordering::SeqCst) {
@@ -345,10 +349,15 @@ fn engine_main(shared: Arc<Shared>, done_tx: Sender<()>) {
         // Configuration generation changed -> rebuild scene (keep t0 continuous).
         let gen = shared.config_gen.load(Ordering::SeqCst);
         if gen != last_gen {
-            let (new_scene, new_gamma) = {
+            let (new_scene, new_gamma, new_fps) = {
                 let st = shared.state.lock().unwrap_or_else(|e| e.into_inner());
-                (SceneConfig::from_state(&st), normalize_gamma(st.led_gamma))
+                (
+                    SceneConfig::from_state(&st),
+                    normalize_gamma(st.led_gamma),
+                    normalize_fps(st.fps_limit),
+                )
             };
+            frame_target = Duration::from_micros(1_000_000 / u64::from(new_fps));
             if new_scene != scene || new_gamma != gamma {
                 scene = new_scene;
                 gamma = new_gamma;
@@ -482,7 +491,7 @@ fn engine_main(shared: Arc<Shared>, done_tx: Sender<()>) {
             continue;
         }
 
-        // --- 60 FPS dynamic rendering -------------------------------------
+        // --- Dynamic rendering (capped by the FPS limit setting) -------------------------------------
         let frame_start = Instant::now();
         let temp = shared.gpu_temp_c();
         let ram_mb = shared.ram_mb();
@@ -520,7 +529,7 @@ fn engine_main(shared: Arc<Shared>, done_tx: Sender<()>) {
             fps_window_start = Instant::now();
         }
 
-        let target = Duration::from_micros(16_667);
+        let target = frame_target;
         let elapsed = frame_start.elapsed();
         if elapsed < target {
             std::thread::sleep(target - elapsed);
@@ -1309,6 +1318,12 @@ impl App {
                             // U4: pure global blackout toggle, independent of shaders.
                             st.lights_out = !st.lights_out;
                             engine_changed = true;
+                        }
+                        "set_fps_limit" => {
+                            if let Some(v) = msg.get("fps").and_then(|v| v.as_u64()) {
+                                st.fps_limit = normalize_fps(u32::try_from(v).unwrap_or(60));
+                                engine_changed = true;
+                            }
                         }
                         "set_startup" => {
                             let enabled =
