@@ -23,6 +23,7 @@ pub mod lamp_array;
 pub mod openrgb_client;
 pub mod plugins;
 pub mod universal_hid;
+pub mod void_v2;
 
 use hidapi::HidApi;
 use std::collections::HashSet;
@@ -48,6 +49,7 @@ pub struct HardwareManager {
     pub lamp_arrays: Vec<LampArrayDevice>,
     pub hid_devices: Vec<UniversalHidDevice>,
     pub plugin_devices: Vec<PluginDevice>,
+    pub void_controller: Option<void_v2::VoidController>,
     pub plugins_loaded: usize,
     pub openrgb: OpenRgbBridge,
     pub consecutive_errors: u32,
@@ -72,6 +74,12 @@ impl HardwareManager {
             claimed.insert((keyboard_r85he::VENDOR_ID, keyboard.product_id));
         }
 
+        let void_controller = void_v2::VoidController::start();
+        // This receiver is never safe to drive through a generic HID profile.
+        if void_controller.is_some() {
+            claimed.insert((0x1B1C, 0x2A08));
+        }
+
         // Layer 2, 3, 4: Shared HidApi scan for LampArray, Major Vendors, and JSON Plugins
         let (lamp_arrays, hid_devices, plugin_devices, plugins_loaded) = match HidApi::new() {
             Ok(api) => {
@@ -93,6 +101,7 @@ impl HardwareManager {
             lamp_arrays,
             hid_devices,
             plugin_devices,
+            void_controller,
             plugins_loaded,
             openrgb,
             consecutive_errors: 0,
@@ -317,6 +326,20 @@ impl HardwareManager {
             });
         }
 
+        if let Some(d) = &self.void_controller {
+            extras.push(UniversalDeviceInfo {
+                enabled: !disabled.contains(void_v2::ID),
+                id: void_v2::ID.into(),
+                name: "Corsair VOID Wireless v2".into(),
+                vendor: "Corsair".into(),
+                kind: "headset".into(),
+                is_keyboard: false,
+                led_count: 2,
+                connected: d.connected(),
+                detail: d.detail(),
+            });
+        }
+
         for c in &self.openrgb.controllers {
             extras.push(UniversalDeviceInfo {
                 enabled: !disabled.contains(c.id.as_str()),
@@ -420,6 +443,13 @@ impl HardwareManager {
         };
         let black = [[0u8; 3]];
         let mut any_extra_ok = false;
+        if let Some(d) = &self.void_controller {
+            if !disabled_extras.contains(void_v2::ID) {
+                d.submit(pc_strip);
+            } else {
+                d.submit(&black);
+            }
+        }
 
         for d in &mut self.lamp_arrays {
             if !d.connected {
@@ -533,6 +563,8 @@ impl HardwareManager {
 
     /// Gracefully turn off every connected LED zone (shutdown / sleep / quit).
     pub fn send_blackout(&mut self) -> bool {
+        // Corsair must release ownership before suspend or exit, not force a persistent blackout.
+        drop(self.void_controller.take());
         let black = [[0u8; 3]];
         let asus_ok = self.asus.send_frame(&[], &black, &black, &black);
         let kb_ok = self.keyboard.send_frame(&black);

@@ -202,6 +202,43 @@ struct HwSlot {
     stop: bool,
 }
 
+impl HwSlot {
+    // A resume may queue a rescan and the only static frame while blackout
+    // is still pending. Leave both for the next pass in that case.
+    fn take_work(&mut self, last_blackout: u64) -> (bool, bool, u64, Option<(Frame, bool)>) {
+        if self.blackout_req != last_blackout {
+            if !self.reopen {
+                self.latest = None;
+            }
+            return (false, false, self.blackout_req, None);
+        }
+        (
+            std::mem::take(&mut self.reopen),
+            std::mem::take(&mut self.export_diag),
+            self.blackout_req,
+            self.latest.take(),
+        )
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn resume_preserves_rescan_and_static_frame_across_pending_blackout() {
+    let mut slot = HwSlot {
+        blackout_req: 1,
+        latest: Some((Frame::default(), true)),
+        reopen: true,
+        ..Default::default()
+    };
+    assert!(matches!(slot.take_work(0), (false, _, 1, None)));
+    assert!(matches!(slot.take_work(1), (true, _, 1, Some((_, true)))));
+    assert!(matches!(slot.take_work(1), (false, _, 1, None)));
+    slot.latest = Some((Frame::default(), false));
+    slot.blackout_req = 2;
+    slot.take_work(1);
+    assert!(slot.take_work(2).3.is_none());
+}
+
 struct HwQueue {
     slot: Mutex<HwSlot>,
     cv: Condvar,
@@ -254,6 +291,7 @@ impl HwQueue {
             return;
         }
         s.latest = None;
+        s.reopen = false;
         s.blackout_req = s.blackout_req.wrapping_add(1);
         let target = s.blackout_req;
         self.cv.notify_one();
@@ -298,6 +336,8 @@ fn hardware_main(shared: Arc<Shared>, queue: Arc<HwQueue>) {
     let mut last_panel_key: Option<PanelFrameKey> = None;
     let mut last_ram_key: Option<RamFrameKey> = None;
     let mut last_blackout: u64 = 0;
+    let mut last_void_status = None;
+    let mut last_void_check = Instant::now() - Duration::from_secs(1);
 
     loop {
         let (reopen, export_diag, blackout_target, job) = {
@@ -308,7 +348,18 @@ fn hardware_main(shared: Arc<Shared>, queue: Arc<HwQueue>) {
                 && !slot.stop
                 && slot.blackout_req == last_blackout
             {
-                slot = queue.cv.wait(slot).unwrap_or_else(|e| e.into_inner());
+                if hw.as_ref().is_some_and(|h| h.void_controller.is_some()) {
+                    let (next, timed) = queue
+                        .cv
+                        .wait_timeout(slot, Duration::from_millis(500))
+                        .unwrap_or_else(|e| e.into_inner());
+                    slot = next;
+                    if timed.timed_out() {
+                        break;
+                    }
+                } else {
+                    slot = queue.cv.wait(slot).unwrap_or_else(|e| e.into_inner());
+                }
             }
             if slot.stop {
                 drop(slot);
@@ -317,18 +368,7 @@ fn hardware_main(shared: Arc<Shared>, queue: Arc<HwQueue>) {
                 }
                 break;
             }
-            let reopen = slot.reopen;
-            let export_diag = slot.export_diag;
-            let blackout_target = slot.blackout_req;
-            slot.reopen = false;
-            slot.export_diag = false;
-            let job = if blackout_target != last_blackout {
-                slot.latest = None;
-                None
-            } else {
-                slot.latest.take()
-            };
-            (reopen, export_diag, blackout_target, job)
+            slot.take_work(last_blackout)
         };
 
         if blackout_target != last_blackout {
@@ -356,6 +396,20 @@ fn hardware_main(shared: Arc<Shared>, queue: Arc<HwQueue>) {
             last_ram = Instant::now() - Duration::from_secs(1);
             last_panel_key = None;
             last_ram_key = None;
+        }
+
+        if last_void_check.elapsed() >= Duration::from_millis(500) {
+            if let Some(h) = hw.as_ref() {
+                let current = h
+                    .void_controller
+                    .as_ref()
+                    .map(|d| (d.connected(), d.detail()));
+                if current != last_void_status {
+                    sync_hw_zones(&shared, h);
+                    last_void_status = current;
+                }
+            }
+            last_void_check = Instant::now();
         }
 
         if export_diag {
@@ -420,11 +474,16 @@ struct PowerWatcherCtx {
 }
 
 impl PowerWatcherCtx {
-    fn trigger_suspend_blackout(&mut self) {
+    fn trigger_suspend_blackout(&mut self, ending_session: bool) {
         self.shared.suspended.store(true, Ordering::SeqCst);
         self.shared.notify_engine();
         if !self.blackout_sent {
-            self.hw_queue.blackout_and_wait(POWER_BLACKOUT_TIMEOUT);
+            let timeout = if ending_session && hw::void_v2::continuous_requested() {
+                Duration::from_secs(40)
+            } else {
+                POWER_BLACKOUT_TIMEOUT
+            };
+            self.hw_queue.blackout_and_wait(timeout);
             self.blackout_sent = true;
         }
         if self.shared.has_pending_save() {
@@ -435,7 +494,7 @@ impl PowerWatcherCtx {
     fn resume_after_suspend(&mut self, rescan_hardware: bool) {
         self.blackout_sent = false;
         if self.shared.suspended.swap(false, Ordering::SeqCst) {
-            if rescan_hardware {
+            if rescan_hardware || hw::void_v2::continuous_requested() {
                 self.shared.rescan.store(true, Ordering::SeqCst);
             }
             self.shared.notify_engine();
@@ -460,7 +519,7 @@ unsafe extern "system" fn power_watcher_wndproc(
             if !ptr.is_null() {
                 let ctx = &mut *ptr;
                 let _ = ShutdownBlockReasonCreate(hwnd, w!("Turning off RGB LEDs"));
-                ctx.trigger_suspend_blackout();
+                ctx.trigger_suspend_blackout(true);
                 let _ = ShutdownBlockReasonDestroy(hwnd);
             }
             return LRESULT(1);
@@ -470,7 +529,7 @@ unsafe extern "system" fn power_watcher_wndproc(
             if !ptr.is_null() {
                 let ctx = &mut *ptr;
                 if wparam.0 != 0 {
-                    ctx.trigger_suspend_blackout();
+                    ctx.trigger_suspend_blackout(true);
                     ctx.shared.quit.store(true, Ordering::SeqCst);
                     ctx.shared.notify_engine();
                     ctx.shared.notify_persistence();
@@ -488,7 +547,8 @@ unsafe extern "system" fn power_watcher_wndproc(
                 let ctx = &mut *ptr;
                 let event = wparam.0 as u32;
                 if event == PBT_APMSUSPEND {
-                    ctx.trigger_suspend_blackout();
+                    // Keep the power message loop responsive while USB drains.
+                    ctx.trigger_suspend_blackout(false);
                     return LRESULT(1);
                 } else if event == PBT_APMRESUMEAUTOMATIC || event == PBT_APMRESUMESUSPEND {
                     // Re-open USB HID / SMBus devices after sleep so LEDs recover cleanly.
@@ -952,6 +1012,7 @@ fn run_help() {
     println!();
     println!("OPTIONS:");
     println!("  --tray            Launch minimized directly in the system tray (~2-5 MB RAM)");
+    println!("  --corsair         Opt in to cooperative Corsair VOID v2 control until exit");
     println!("  --test-hw         Run a read-only hardware probe and print detected RGB devices");
     println!("  --list-supported  Print the built-in verified hardware catalog summary");
     println!("  -V, --version     Print version information");
@@ -1256,7 +1317,12 @@ impl App {
 
         // Wait briefly for the engine to drain hardware and send blackout (C12).
         if let Some(rx) = self.engine_done.take() {
-            let _ = rx.recv_timeout(Duration::from_millis(1200));
+            let timeout = if hw::void_v2::continuous_requested() {
+                Duration::from_secs(40)
+            } else {
+                Duration::from_millis(1200)
+            };
+            let _ = rx.recv_timeout(timeout);
         }
 
         // Wait briefly for graceful save, then force one final atomic save.
