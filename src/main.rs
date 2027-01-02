@@ -983,22 +983,30 @@ fn persistence_main(shared: Arc<Shared>) {
 fn run_list_supported() {
     let counts = hw::catalog::brand_counts();
     let total = hw::catalog::HARDWARE_CATALOG.len();
+    let nv_gpus = hw::nvidia_gpu_table::NVIDIA_I2C_GPU_CATALOG.len();
     println!(
         "LumenRGB v{} — Supported Hardware Catalog",
         env!("CARGO_PKG_VERSION")
     );
     println!("================================================");
-    println!("Verified native USB HID models: {total} across {} brands:", counts.len());
+    println!(
+        "Verified native USB HID catalog: {total} entries across {} brands:",
+        counts.len()
+    );
     for (brand, count) in counts {
         println!("  - {:<24} {:>4} models", brand, count);
     }
-    println!("\nUniversal & Dynamic Hardware Layers:");
-    println!("  - Windows Dynamic Lighting / USB HID LampArray (Usage Page 0x0059)");
+    println!("\nNative GPU, RAM, Universal & Local LAN Layers:");
+    println!("  - NVIDIA GPU RGB via signed nvapi64.dll: Official ClientIllumZones + {nv_gpus} PCI-verified AIB models");
+    println!("    (RTX FE, ASUS ENE RTX 30/40/50 & Aura, EVGA Ampere, Palit/Gainward/PNY v2, MSI v1)");
+    println!("  - DDR4/DDR5 SMBus RAM via PawnIO (6 families across AMD PIIX4 P0/P1, Intel I801/IMC, NCT6793):");
+    println!("    ENE Aura, Corsair DRAM, Corsair Vengeance DDR4, T-Force Xtreem, Kingston Fury, Crucial Ballistix");
+    println!("  - Windows Dynamic Lighting / USB HID LampArray (Usage Page 0x0059 + ASUS ROG Omni Receiver unlock)");
     println!("  - Logitech G HID++ 2.0 universal wired & Lightspeed wireless probe (0x046D)");
-    println!("  - QMK OpenRGB Firmware keyboards (Usage Page 0xFF60 / Usage 0x0061)");
-    println!("  - DDR4/DDR5 SMBus RAM via PawnIO: ENE Aura, Corsair DRAM, Kingston Fury, Crucial Ballistix");
+    println!("  - QMK OpenRGB, VialRGB & Keychron (0x3434) universal keyboard probe (0xFF60/0x0061)");
+    println!("  - Opt-in Local LAN RGB Sync (%APPDATA%\\LumenRGB\\lan_devices.json): WLED/DDP, Govee LAN/RGBIC, Philips WiZ");
     println!("  - Declarative JSON Plugins (%APPDATA%\\LumenRGB\\plugins\\*.json)");
-    println!("  - Optional OpenRGB SDK v3 Bridge (127.0.0.1:6742, disabled by default)");
+    println!("  - Optional OpenRGB SDK v0..v5 Bridge (127.0.0.1:6742, disabled by default)");
 }
 
 fn run_help() {
@@ -1026,8 +1034,9 @@ fn run_test_hw() {
     );
     println!("==========================================");
     println!(
-        "Built-in native catalog: {} verified USB HID models + 4 SMBus RAM families + HID LampArray + QMK",
-        hw::catalog::HARDWARE_CATALOG.len()
+        "Built-in native catalog: {} USB HID entries + {} NVIDIA GPU models + 6 SMBus RAM families + LampArray + QMK/VialRGB + LAN",
+        hw::catalog::HARDWARE_CATALOG.len(),
+        hw::nvidia_gpu_table::NVIDIA_I2C_GPU_CATALOG.len()
     );
 
     let hw = HardwareManager::open(false);
@@ -1087,6 +1096,16 @@ fn run_test_hw() {
     );
     for d in &hw.plugin_devices {
         println!("  - {} ({})", d.name, d.detail);
+    }
+
+    println!("NVIDIA GPU RGB (NVAPI): {}", hw.nvidia_gpus.devices.len());
+    for d in &hw.nvidia_gpus.devices {
+        println!("  - {} [{}] ({})", d.name, d.vendor, d.detail);
+    }
+
+    println!("Local LAN RGB Devices: {}", hw.lan_sync.devices.len());
+    for d in &hw.lan_sync.devices {
+        println!("  - {} [{}] ({})", d.name, d.vendor, d.detail);
     }
 
     let mut st = AppState::default();

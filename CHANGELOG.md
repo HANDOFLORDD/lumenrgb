@@ -2,6 +2,30 @@
 
 All notable changes to **LumenRGB** are documented in this file.
 
+## [2.2.0] — 2027-01-02
+
+Huge thanks to **@seyix** for contributing PRs [#11](https://github.com/HANDOFLORDD/lumenrgb/pull/11) & [#12](https://github.com/HANDOFLORDD/lumenrgb/pull/12) (Razer HID control-collection matching, opt-in cooperative Corsair VOID Wireless v2 support, and sleep/resume `HwSlot` race hardening)!
+
+### Massive Native Hardware Expansion (1,358+ Verified Models, Zero New Crates, 2.5 MB Binary)
+- **Native Anti-Cheat-Safe NVIDIA GPU RGB (`nvapi64.dll`, zero WinRing0):**
+  - Probed via NVIDIA's official WHQL-signed `%SystemRoot%\System32\nvapi64.dll`: supports **Official NVIDIA Illumination (`ClientIllumZones`)** for RTX 20/30/40/50 Founders Edition & supported AIB cards (zero raw I2C), plus **402 PCI 4-tuple + read-only-verified NVAPI I2C models** across **ASUS ENE RTX 30/40/50 (`0x67`, 152 models)**, **ASUS GTX/RTX 20 Aura (`0x29`/`0x2A`, 60 models)**, **EVGA RTX 30xx Ampere (`0x2D`, 60 models)**, **Palit / Gainward / PNY v2 (`0x49`, 62 models)**, and **MSI GTX/RTX v1 (`0x68`, 68 models)**.
+- **956 Verified USB HID Catalog Entries Across 35 Brands (69 Native Protocols):**
+  - Added **12 new USB HID hardware ecosystems**: **ASUS ROG Peripherals** (77 keyboards, mice, mats, Balteus, Throne & ROG Ally/Ally X), **Corsair iCUE LINK System Hub (`0x0C3F`) & Hydro Platinum/XT AIOs**, **Sony DualSense / DualSense Edge / DualShock 4** (USB + Bluetooth IEEE CRC-32), **Cherry & EVision Keyboards** (39 models), **ROCCAT AIMO / Sense / Elo** (9 models), **DRGB / Airgoo ARGB Controllers** (33 models), **Lenovo Legion 4-Zone & Per-Key Laptops** (20 models), **Redragon Mice** (12 models), **EVGA Z15/Z20/X12/X20** (7 models), **Glorious Wireless** (4 models), **HyperX QuadCast S / DuoCast / SoloCast 2 Microphones**, **HP Omen 30L**, **Gigabyte AORUS Holtek**, and **ThingM blink(1)**.
+  - Added **Universal QMK OpenRGB (rev 9..E) + VialRGB + Keychron (`0x3434`)** keyboard probing.
+  - Added opt-in cooperative **Corsair VOID Wireless v2** headset control via `--corsair` (PR [#12](https://github.com/HANDOFLORDD/lumenrgb/pull/12)), restoring hardware control cleanly on exit.
+- **Opt-In Local LAN RGB Sync (Zero Sockets by Default):**
+  - Configure local network lights in `%APPDATA%\LumenRGB\lan_devices.json` for **WLED / DDP** (UDP `4048`, up to 480 LEDs/packet), **Govee LAN** (`colorwc`) & **Govee Razer RGBIC** (per-segment `0xB0` with clean `0xB1` disable on exit), and **Philips WiZ** (UDP `38899` with black-frame `"state":false` handling). Rejects public non-LAN IPs and opens zero sockets when unconfigured.
+- **Multi-Bus SMBus RAM Upgrade (6 Families Across 6 Host Buses via PawnIO):**
+  - Scans **AMD PIIX4 Port 0 & Port 1**, **Intel I801**, **Intel Skylake/HEDT IMC Bus 0 & Bus 1**, and **Nuvoton NCT6793** without early-returning on empty buses.
+  - Added **Corsair Vengeance RGB DDR4** (16/16 `0xBA` signature) and **TeamGroup T-Force Xtreem ARGB DDR4** (17/17 counter table, 15 LEDs) alongside **ENE Aura** (strict DRAM-only filter rejecting motherboard controllers + fixed `0x80A0` apply register), **Corsair DRAM** (real 32-byte `ReadDeviceInfo()` + CRC-8 + `protocol >= 4` + **Dominator Titanium DDR5** + IMC word-write fallback), **Kingston Fury** (added DDR5 `0x13` + brightness init + SPD slot check), and **Crucial Ballistix**.
+
+### Major Protocol & Reliability Bug Fixes Across Existing Drivers
+- **HID LampArray (`Usage Page 0x0059`):** Fixed Windows `IOCTL_HID_GET_FEATURE` 32-byte buffer truncation (now 256 bytes), added full HID Report Descriptor parsing for non-default Report IDs, added **ASUS ROG Omni Receiver (`0x0B05:0x1ACE`) LampArray unlock**, raised cap to 1,024 lamps, added `LampMultiUpdate` fallback, and enabled multiple identical LampArray hubs.
+- **OpenRGB SDK Bridge (v0..v5):** Upgraded from v3 to full **v0..v5** wire parsing (fixing the v3+ 48-byte mode layout bug that caused LED count fallback to 16), skipped unsolicited notifications, and activated volatile `"Direct"` mode safely without burning device flash.
+- **Razer Chroma (PR [#11](https://github.com/HANDOFLORDD/lumenrgb/pull/11) + full audit):** Enforced exact `(interface, usage_page, usage)` HID collection matching across all 191 entries (including dual-firmware BlackWidow V4 / V4 Pro), fixed per-device `led_id` and `report_id`, Standard/Custom/Extended Matrix protocols, and 6-channel Chroma ARGB Controller (`0x0F1F`) zone initialization.
+- **Logitech G, Corsair, MSI, Gigabyte, NZXT, Lian Li, Nollie, Thermaltake, Cooler Master, Wooting, SteelSeries & HyperX:** Fixed Logitech `0x8070` `0x3A` zero-flash-wear direct mode (`pkt[16]=0x00`) + multi-device Lightspeed receiver slots, Corsair Commander Core / Bragi hardware-mode restore on exit, MSI 185-byte exact zone offsets, Gigabyte `0x5711`/`0xA100` packets, NZXT 2024 Plus / Kraken X2 / Lift, Lian Li SL V2 (`353B`) & AL (`146B`), Nollie 32CH & FS (`65B`), Thermaltake Quad (`193B`), AMD Wraith Prism exact offsets, SRGBmods 1-indexed channels, Wooting V2 (`257B`) / V3 60HE v2, EK-Loop channel shift, SteelSeries Aerox/Rival 3/QcK, ASUS ROG Ally X (`0x1B4C`) isolation from motherboard Aura, and per-path multi-hub deduplication.
+- **Power / Sleep Resume Reliability (PR [#12](https://github.com/HANDOFLORDD/lumenrgb/pull/12)):** Eliminated `HwSlot` sleep/resume blackout race conditions so re-opened hardware cleanly preserves state after wake.
+
 ## [2.1.0] — 2027-01-01
 
 Huge thanks to **@P13rlU** for detailed hardware testing on Gigabyte X870 AORUS Elite WiFi7 + Kingston Fury DDR5 and contributing PRs [#8](https://github.com/HANDOFLORDD/lumenrgb/pull/8) & [#10](https://github.com/HANDOFLORDD/lumenrgb/pull/10)!

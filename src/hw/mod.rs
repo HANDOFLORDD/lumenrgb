@@ -3,16 +3,20 @@
 //! Discovery layers (zero double-open conflicts via shared VID:PID claim set):
 //! 1. Dedicated high-speed native drivers:
 //!    - ASUS Aura USB HID motherboards & ARGB Gen2 hubs (`asus_aura`)
-//!    - Universal DDR4/DDR5 SMBus RAM via PawnIO (`ene_ram`: ENE Aura, Corsair
-//!      Vengeance/Dominator, Kingston Fury, Crucial Ballistix)
+//!    - Universal DDR4/DDR5 SMBus RAM via PawnIO across 6 host buses (`ene_ram`:
+//!      ENE Aura, Corsair DRAM, Corsair Vengeance DDR4, T-Force Xtreem,
+//!      Kingston Fury, Crucial Ballistix)
 //!    - Royuan / Attack Shark / Ajazz / Aula USB HID keyboards (`keyboard_r85he`)
-//! 2. Universal standard: USB HID LampArray / Windows Dynamic Lighting (`lamp_array`)
-//! 3. Major brand native USB HID controllers (`universal_hid` + `catalog` — 700+
-//!    verified models across 21 brands: MSI, Gigabyte/AORUS, ASRock, Corsair,
-//!    Lian Li, NZXT, Razer, Logitech G, SteelSeries, Thermaltake, Cooler Master,
-//!    AMD Wraith Prism, Nollie, HyperX, Wooting, SRGBmods, Zalman, EKWB, Skydimo, QMK)
+//!    - Opt-in cooperative Corsair VOID Wireless v2 headset (`void_v2`, `--corsair`)
+//! 2. Universal standard: USB HID LampArray / Windows Dynamic Lighting (`lamp_array`,
+//!    with dynamic Report Descriptor parsing & ASUS ROG Omni Receiver unlock)
+//! 3. Major brand native USB HID controllers (`universal_hid` + `catalog` — 950+
+//!    verified models across 35 brands + universal Logitech HID++ 2.0 & QMK/VialRGB/Keychron)
 //! 4. Community declarative JSON device plugins (`plugins`)
-//! 5. Optional local OpenRGB SDK v3 TCP bridge (`openrgb_client`)
+//! 5. Native anti-cheat-safe NVIDIA GPU RGB via signed `nvapi64.dll` (`nvidia_gpu`:
+//!    official ClientIllumZones + 402 PCI 4-tuple read-only-verified AIB cards)
+//! 6. Opt-in local LAN RGB sync (`lan_sync`: WLED/DDP, Govee LAN/Razer RGBIC, Philips WiZ)
+//! 7. Optional local OpenRGB SDK v0..v5 TCP bridge (`openrgb_client`)
 
 pub mod asus_aura;
 pub mod catalog;
@@ -20,6 +24,9 @@ pub mod diagnostics;
 pub mod ene_ram;
 pub mod keyboard_r85he;
 pub mod lamp_array;
+pub mod lan_sync;
+pub mod nvidia_gpu;
+pub mod nvidia_gpu_table;
 pub mod openrgb_client;
 pub mod plugins;
 pub mod universal_hid;
@@ -36,6 +43,8 @@ use asus_aura::AsusAura;
 use ene_ram::EneRam;
 use keyboard_r85he::KeyboardR85he;
 use lamp_array::LampArrayDevice;
+use lan_sync::LanSyncManager;
+use nvidia_gpu::NvidiaGpuManager;
 use openrgb_client::OpenRgbBridge;
 use plugins::PluginDevice;
 use universal_hid::UniversalHidDevice;
@@ -50,6 +59,8 @@ pub struct HardwareManager {
     pub hid_devices: Vec<UniversalHidDevice>,
     pub plugin_devices: Vec<PluginDevice>,
     pub void_controller: Option<void_v2::VoidController>,
+    pub nvidia_gpus: NvidiaGpuManager,
+    pub lan_sync: LanSyncManager,
     pub plugins_loaded: usize,
     pub openrgb: OpenRgbBridge,
     pub consecutive_errors: u32,
@@ -91,7 +102,13 @@ impl HardwareManager {
             Err(_) => (Vec::new(), Vec::new(), Vec::new(), 0),
         };
 
-        // Layer 5: Optional OpenRGB SDK Bridge (only when user enabled it)
+        // Layer 5: Anti-cheat-safe native NVIDIA GPU RGB via signed nvapi64.dll
+        let nvidia_gpus = NvidiaGpuManager::open();
+
+        // Layer 6: Opt-in local LAN RGB sync (0 sockets unless configured in lan_devices.json)
+        let lan_sync = LanSyncManager::open();
+
+        // Layer 7: Optional OpenRGB SDK v0..v5 Bridge (only when user enabled it)
         let openrgb = OpenRgbBridge::open(openrgb_enabled);
 
         Self {
@@ -102,6 +119,8 @@ impl HardwareManager {
             hid_devices,
             plugin_devices,
             void_controller,
+            nvidia_gpus,
+            lan_sync,
             plugins_loaded,
             openrgb,
             consecutive_errors: 0,
@@ -340,6 +359,34 @@ impl HardwareManager {
             });
         }
 
+        for g in &self.nvidia_gpus.devices {
+            extras.push(UniversalDeviceInfo {
+                enabled: !disabled.contains(g.id.as_str()),
+                id: g.id.clone(),
+                name: g.name.clone(),
+                vendor: g.vendor.clone(),
+                kind: "gpu".into(),
+                is_keyboard: false,
+                led_count: g.led_count,
+                connected: g.connected,
+                detail: g.detail.clone(),
+            });
+        }
+
+        for l in &self.lan_sync.devices {
+            extras.push(UniversalDeviceInfo {
+                enabled: !disabled.contains(l.id.as_str()),
+                id: l.id.clone(),
+                name: l.name.clone(),
+                vendor: l.vendor.clone(),
+                kind: l.kind.clone(),
+                is_keyboard: false,
+                led_count: l.led_count,
+                connected: l.connected,
+                detail: l.detail.clone(),
+            });
+        }
+
         for c in &self.openrgb.controllers {
             extras.push(UniversalDeviceInfo {
                 enabled: !disabled.contains(c.id.as_str()),
@@ -397,6 +444,12 @@ impl HardwareManager {
         }
         for d in &self.plugin_devices {
             lines.push(format!("**Plugin ({}):** {} (`{}`)", d.vendor, d.name, d.detail));
+        }
+        for g in &self.nvidia_gpus.devices {
+            lines.push(format!("**NVIDIA GPU ({}):** {} (`{}`)", g.vendor, g.name, g.detail));
+        }
+        for l in &self.lan_sync.devices {
+            lines.push(format!("**LAN Sync ({}):** {} (`{}`)", l.vendor, l.name, l.detail));
         }
         for c in &self.openrgb.controllers {
             lines.push(format!("**OpenRGB ({}):** {} (`{}`)", c.vendor, c.name, c.detail));
@@ -499,6 +552,42 @@ impl HardwareManager {
             }
         }
 
+        for i in 0..self.nvidia_gpus.devices.len() {
+            let (id, connected) = {
+                let g = &self.nvidia_gpus.devices[i];
+                (g.id.clone(), g.connected)
+            };
+            if !connected {
+                continue;
+            }
+            let src = if disabled_extras.contains(&id) {
+                &black[..]
+            } else {
+                pc_strip
+            };
+            if self.nvidia_gpus.send_device_colors(i, src) {
+                any_extra_ok = true;
+            }
+        }
+
+        for i in 0..self.lan_sync.devices.len() {
+            let (id, connected) = {
+                let l = &self.lan_sync.devices[i];
+                (l.id.clone(), l.connected)
+            };
+            if !connected {
+                continue;
+            }
+            let src = if disabled_extras.contains(&id) {
+                &black[..]
+            } else {
+                pc_strip
+            };
+            if self.lan_sync.send_device_colors(i, src) {
+                any_extra_ok = true;
+            }
+        }
+
         if self.openrgb.connected {
             let targets: Vec<(u32, String, bool, u32)> = self
                 .openrgb
@@ -578,6 +667,8 @@ impl HardwareManager {
         for d in &mut self.plugin_devices {
             d.send_blackout();
         }
+        self.nvidia_gpus.send_blackout();
+        self.lan_sync.send_blackout();
         self.openrgb.send_blackout();
         asus_ok || kb_ok || ram_ok
     }
