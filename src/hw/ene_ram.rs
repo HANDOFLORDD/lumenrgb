@@ -509,24 +509,9 @@ impl EneRam {
                 continue;
             }
 
-            // Prefer non-busy-spin sleep mode on PIIX4 / I801 / NCT6793 (best-effort).
-            if !matches!(kind, BusKind::SkylakeImc(_)) {
-                if let Ok(_g) = SmbusGuard::acquire(ram.smbus_mutex) {
-                    let mode = [2u64]; // PAWNIO_SLEEPMODE_ALWAYSSLEEP
-                    let mut ret = 0usize;
-                    unsafe {
-                        let _ = exec_fn(
-                            handle,
-                            c"ioctl_set_sleep_mode".as_ptr(),
-                            mode.as_ptr(),
-                            1,
-                            std::ptr::null_mut(),
-                            0,
-                            &mut ret,
-                        );
-                    }
-                }
-            }
+            // Keep PawnIO's default sleep mode (busy-wait). Forcing AlwaysSleep (or ShortBusy)
+            // makes every SMBus transfer sleep ~15 ms on Windows: a 12-LED Fury frame took
+            // 2.3 s and all LEDs updated like a slideshow.
 
             if first_ok_bus.is_none() {
                 first_ok_bus = Some(bus_label.to_string());
