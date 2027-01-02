@@ -196,12 +196,23 @@ impl Drop for UniversalHidDevice {
     }
 }
 
+// Matrix transaction IDs are independent of the static lighting profile.
+// Only opt in after verifying the collection, layout and row protocol.
+pub(super) fn keyboard_6x22_tx(vid: u16, pid: u16) -> Option<u8> {
+    match (vid, pid) {
+        (0x1532, 0x021E) => Some(0x3F), // Ornata Chroma
+        _ => None,
+    }
+}
+
 impl UniversalHidDevice {
     pub fn send_colors(&mut self, colors: &[[u8; 3]]) -> bool {
         if !self.connected || colors.is_empty() {
             return false;
         }
         let avg = average_rgb(colors);
+        let matrix_tx = keyboard_6x22_tx(self.vid, self.pid)
+            .filter(|_| colors.len() == 132 && colors.iter().any(|c| *c != colors[0]));
         let ok = match self.protocol.clone() {
             HidProtocol::MsiMysticLight { variant } => {
                 if self.last_sent == Some(avg) {
@@ -261,7 +272,12 @@ impl UniversalHidDevice {
                 report_id,
                 per_led,
             } => {
-                if per_led && colors.len() > 1 && report_id == 0 {
+                if let Some(matrix_tx) = matrix_tx {
+                    self.last_sent = None;
+                    extended_6x22_reports(matrix_tx, colors).is_some_and(|reports| {
+                        reports.iter().all(|pkt| self.device.send_feature_report(pkt).is_ok())
+                    })
+                } else if per_led && colors.len() > 1 && report_id == 0 {
                     self.send_razer_extended_matrix(tx_id, colors)
                         || self.send_razer_extended_static(tx_id, led_id, report_id, avg)
                 } else {
@@ -446,7 +462,8 @@ impl UniversalHidDevice {
         };
 
         if ok {
-            self.last_sent = Some(avg);
+            // A matrix and a solid color can share an average but require different modes.
+            self.last_sent = matrix_tx.is_none().then_some(avg);
             self.consecutive_errors = 0;
         } else {
             self.consecutive_errors = self.consecutive_errors.saturating_add(1);
@@ -2605,6 +2622,20 @@ pub fn build_razer_extended_frame(
     pkt
 }
 
+/// Six row-major extended reports followed by a single custom-mode command.
+fn extended_6x22_reports(tx_id: u8, colors: &[[u8; 3]]) -> Option<[[u8; 91]; 7]> {
+    if colors.len() != 132 {
+        return None;
+    }
+    let mut reports = [[0u8; 91]; 7];
+    for (row, pixels) in colors.chunks(22).enumerate() {
+        reports[row] = build_razer_extended_frame(tx_id, row as u8, 21, pixels.as_flattened());
+    }
+    reports[6] = build_razer_extended_custom_mode(tx_id);
+    Some(reports)
+}
+
+/// Build a Razer Extended Matrix Custom Mode apply report (`class 0x0F, cmd 0x02, mode 0x08`).
 pub fn build_razer_extended_custom_mode(tx_id: u8) -> [u8; 91] {
     let mut pkt = [0u8; 91];
     pkt[2] = tx_id;
@@ -3505,6 +3536,49 @@ pub fn discover(api: &HidApi, claimed_vid_pid: &mut HashSet<(u16, u16)>) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matrix_6x22_only_selects_verified_catalog_entries() {
+        let enabled: Vec<_> = catalog::HARDWARE_CATALOG
+            .iter()
+            .filter_map(|d| keyboard_6x22_tx(d.vid, d.pid).map(|tx| {
+                (d.vid, d.pid, d.iface, d.usage_page, d.usage, d.leds, tx)
+            }))
+            .collect();
+        assert_eq!(enabled, [(0x1532, 0x021E, 2, 1, 2, 132, 0x3F)]);
+    }
+
+    #[test]
+    fn matrix_6x22_reports_preserve_every_cell_and_apply_last() {
+        let colors: Vec<[u8; 3]> = (0..132)
+            .map(|i| [i as u8, 255 - i as u8, (i / 22) as u8])
+            .collect();
+        let reports = extended_6x22_reports(0x3F, &colors).unwrap();
+        assert!(extended_6x22_reports(0x3F, &colors[..131]).is_none());
+        assert!(extended_6x22_reports(0x3F, &[[0; 3]; 133]).is_none());
+        let alternate = extended_6x22_reports(0x1F, &colors).unwrap();
+        for (original, other) in reports.iter().zip(alternate) {
+            let mut expected = *original;
+            expected[2] = 0x1F;
+            assert_eq!(other, expected);
+        }
+        assert_eq!(reports[6][89], 0x09);
+        for (row, p) in reports[..6].iter().enumerate() {
+            assert_eq!(
+                (p[2], p[6], p[7], p[8], p[11], p[12], p[13]),
+                (0x3F, 0x47, 0x0F, 3, row as u8, 0, 21)
+            );
+            for col in 0..22 {
+                assert_eq!(p[14 + col * 3..17 + col * 3], colors[row * 22 + col]);
+            }
+            // Complementary R/G and an even column count cancel the RGB payload.
+            assert_eq!(p[89], [0x5E, 0x5F, 0x5C, 0x5D, 0x5A, 0x5B][row]);
+        }
+        assert_eq!(
+            (reports[6][7], reports[6][8], reports[6][11]),
+            (0x0F, 0x02, 0x08)
+        );
+    }
 
     #[test]
     fn razer_control_collections_reject_sibling_interfaces_and_pages() {
