@@ -196,16 +196,23 @@ impl Drop for UniversalHidDevice {
     }
 }
 
+// Matrix transaction IDs are independent of the static lighting profile.
+// Only opt in after verifying the collection, layout and row protocol.
+pub(super) fn keyboard_6x22_tx(vid: u16, pid: u16) -> Option<u8> {
+    match (vid, pid) {
+        (0x1532, 0x021E) => Some(0x3F), // Ornata Chroma
+        _ => None,
+    }
+}
+
 impl UniversalHidDevice {
     pub fn send_colors(&mut self, colors: &[[u8; 3]]) -> bool {
         if !self.connected || colors.is_empty() {
             return false;
         }
         let avg = average_rgb(colors);
-        let ornata_matrix = self.vid == 0x1532
-            && self.pid == 0x021E
-            && colors.len() == 132
-            && colors.iter().any(|c| *c != colors[0]);
+        let matrix_tx = keyboard_6x22_tx(self.vid, self.pid)
+            .filter(|_| colors.len() == 132 && colors.iter().any(|c| *c != colors[0]));
         let ok = match self.protocol.clone() {
             HidProtocol::MsiMysticLight { variant } => {
                 if self.last_sent == Some(avg) {
@@ -265,9 +272,9 @@ impl UniversalHidDevice {
                 report_id,
                 per_led,
             } => {
-                if ornata_matrix {
+                if let Some(matrix_tx) = matrix_tx {
                     self.last_sent = None;
-                    build_ornata_matrix_reports(colors).is_some_and(|reports| {
+                    extended_6x22_reports(matrix_tx, colors).is_some_and(|reports| {
                         reports.iter().all(|pkt| self.device.send_feature_report(pkt).is_ok())
                     })
                 } else if per_led && colors.len() > 1 && report_id == 0 {
@@ -456,7 +463,7 @@ impl UniversalHidDevice {
 
         if ok {
             // A matrix and a solid color can share an average but require different modes.
-            self.last_sent = (!ornata_matrix).then_some(avg);
+            self.last_sent = matrix_tx.is_none().then_some(avg);
             self.consecutive_errors = 0;
         } else {
             self.consecutive_errors = self.consecutive_errors.saturating_add(1);
@@ -2615,10 +2622,8 @@ pub fn build_razer_extended_frame(
     pkt
 }
 
-/// Ornata Chroma uses six 22-cell extended-matrix row reports, then custom mode.
-fn build_ornata_matrix_reports(colors: &[[u8; 3]]) -> Option<[[u8; 91]; 7]> {
-    // Keep the observed matrix transaction separate from the static profile.
-    let tx_id = 0x3F;
+/// Six row-major extended reports followed by a single custom-mode command.
+fn extended_6x22_reports(tx_id: u8, colors: &[[u8; 3]]) -> Option<[[u8; 91]; 7]> {
     if colors.len() != 132 {
         return None;
     }
@@ -3533,13 +3538,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ornata_matrix_reports_preserve_every_cell_and_apply_last() {
+    fn matrix_6x22_only_selects_verified_catalog_entries() {
+        let enabled: Vec<_> = catalog::HARDWARE_CATALOG
+            .iter()
+            .filter_map(|d| keyboard_6x22_tx(d.vid, d.pid).map(|tx| {
+                (d.vid, d.pid, d.iface, d.usage_page, d.usage, d.leds, tx)
+            }))
+            .collect();
+        assert_eq!(enabled, [(0x1532, 0x021E, 2, 1, 2, 132, 0x3F)]);
+    }
+
+    #[test]
+    fn matrix_6x22_reports_preserve_every_cell_and_apply_last() {
         let colors: Vec<[u8; 3]> = (0..132)
             .map(|i| [i as u8, 255 - i as u8, (i / 22) as u8])
             .collect();
-        let reports = build_ornata_matrix_reports(&colors).unwrap();
-        assert!(build_ornata_matrix_reports(&colors[..131]).is_none());
-        assert!(build_ornata_matrix_reports(&[[0; 3]; 133]).is_none());
+        let reports = extended_6x22_reports(0x3F, &colors).unwrap();
+        assert!(extended_6x22_reports(0x3F, &colors[..131]).is_none());
+        assert!(extended_6x22_reports(0x3F, &[[0; 3]; 133]).is_none());
+        let alternate = extended_6x22_reports(0x1F, &colors).unwrap();
+        for (original, other) in reports.iter().zip(alternate) {
+            let mut expected = *original;
+            expected[2] = 0x1F;
+            assert_eq!(other, expected);
+        }
         assert_eq!(reports[6][89], 0x09);
         for (row, p) in reports[..6].iter().enumerate() {
             assert_eq!(
