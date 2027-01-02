@@ -1172,11 +1172,11 @@ fn product_or(info: &DeviceInfo, fallback: &str) -> String {
         .to_string()
 }
 
-fn interface_matches(info: &DeviceInfo, req_iface: i16, req_up: u16) -> bool {
-    if req_iface >= 0 && info.interface_number() != i32::from(req_iface) {
+fn interface_matches(iface: i32, page: u16, req_iface: i16, req_up: u16) -> bool {
+    if req_iface >= 0 && iface != i32::from(req_iface) {
         return false;
     }
-    if req_up != 0 && info.usage_page() != req_up {
+    if req_up != 0 && page != req_up {
         return false;
     }
     true
@@ -1198,7 +1198,7 @@ fn resolve_device(
         ) {
             return None; // Handled by Layer 1 dedicated drivers.
         }
-        if !interface_matches(info, spec.iface, spec.usage_page) {
+        if !interface_matches(info.interface_number(), up, spec.iface, spec.usage_page) {
             return None;
         }
         // For Razer devices without an explicit catalog usage_page, target the vendor/control page.
@@ -1406,6 +1406,18 @@ pub fn discover(api: &HidApi, claimed_vid_pid: &mut HashSet<(u16, u16)>) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn razer_control_collections_reject_sibling_interfaces_and_pages() {
+        for (pid, iface, page) in [(0x021E, 2, 1), (0x0099, 3, 0x0C)] {
+            let spec = catalog::lookup(0x1532, pid).unwrap();
+            let accepts = |i, p| interface_matches(i, p, spec.iface, spec.usage_page);
+            assert!(accepts(iface, page));
+            assert!(!accepts(0, page));
+            assert!(!accepts(iface, 0xFF00));
+            assert!(!accepts(-1, page));
+        }
+    }
 
     #[test]
     fn razer_static_and_frame_packets_have_valid_xor_crc() {
