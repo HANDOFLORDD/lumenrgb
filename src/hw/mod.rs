@@ -253,8 +253,14 @@ impl HardwareManager {
         }
 
         // Primary Keyboard slot
+        let ornata = self
+            .hid_devices
+            .iter()
+            .find(|d| d.connected && d.vid == 0x1532 && d.pid == 0x021E);
         let kb_label = if self.keyboard.connected {
             Some(self.keyboard.product_name.clone())
+        } else if ornata.is_some() {
+            Some("Razer Ornata Chroma".into())
         } else if let Some(d) = self.lamp_arrays.iter().find(|d| d.is_keyboard && d.connected) {
             Some(d.name.clone())
         } else if let Some(d) = self.hid_devices.iter().find(|d| d.is_keyboard && d.connected) {
@@ -264,21 +270,32 @@ impl HardwareManager {
         };
         let kb_detail = if self.keyboard.connected {
             self.keyboard.detail.clone()
+        } else if let Some(d) = ornata {
+            d.detail.clone()
         } else {
             "USB HID Keyboard · not detected".into()
         };
         let kb_leds = if self.keyboard.connected {
             Some(85)
+        } else if ornata.is_some() {
+            Some(132)
         } else {
             None
         };
         apply(
             &mut st.zones.keyboard,
             kb_label,
-            self.keyboard.connected,
+            self.keyboard.connected || ornata.is_some(),
             kb_detail,
             kb_leds,
         );
+
+        let matrix = ornata.is_some() && !self.keyboard.connected;
+        if st.zones.keyboard.matrix_6x22 != matrix {
+            st.zones.keyboard.matrix_6x22 = matrix;
+            st.zones.keyboard.set_led_count("keyboard", if matrix { 132 } else { 85 });
+            changed = true;
+        }
 
         // Build unified list of all extra auto-discovered devices
         let mut extras: Vec<UniversalDeviceInfo> = Vec::new();

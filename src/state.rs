@@ -283,6 +283,8 @@ pub fn zone_led_cap(zone_key: &str) -> u32 {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct ZoneConfig {
+    #[serde(skip)]
+    pub matrix_6x22: bool,
     pub label: String,
     pub enabled: bool,
     pub brightness: u32,
@@ -302,6 +304,7 @@ impl Default for ZoneConfig {
         // Neutral sentinel defaults: missing fields in legacy/partial configs are
         // restored from the per-zone defaults in `ZonesState::normalize`.
         Self {
+            matrix_6x22: false,
             label: String::new(),
             enabled: true,
             brightness: 100,
@@ -328,7 +331,11 @@ impl ZoneConfig {
             self.detail = default.detail.clone();
         }
         self.brightness = self.brightness.min(100);
-        let cap = zone_led_cap(key);
+        let cap = if self.matrix_6x22 {
+            132
+        } else {
+            zone_led_cap(key)
+        };
         self.max_leds = cap;
         self.led_count = self.led_count.clamp(1, cap);
 
@@ -355,7 +362,11 @@ impl ZoneConfig {
     }
 
     pub fn set_led_count(&mut self, key: &str, count: u32) {
-        let cap = zone_led_cap(key);
+        let cap = if self.matrix_6x22 {
+            132
+        } else {
+            zone_led_cap(key)
+        };
         self.max_leds = cap;
         self.led_count = count.clamp(1, cap);
     }
@@ -394,6 +405,7 @@ fn default_zone(
     angle: f32,
 ) -> ZoneConfig {
     ZoneConfig {
+        matrix_6x22: false,
         label: label.into(),
         enabled: true,
         brightness: 100,

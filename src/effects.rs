@@ -477,6 +477,16 @@ fn transform_coords(x: f32, y: f32, direction: &str) -> (f32, f32) {
 /// (angle near 90/270) and `width` otherwise, rotated by `angle`.
 pub fn zone_led_coord(zone: &ZoneConfig, index: usize, count: usize) -> (f32, f32) {
     let n = count.max(1);
+    // Ornata is a 6 x 22 address matrix; do not sample it as a 1D strip.
+    if n == 132 && zone.matrix_6x22 {
+        let local_x = ((index % 22) as f32 / 21.0 - 0.5) * zone.width;
+        let local_y = ((index / 22) as f32 / 5.0 - 0.5) * zone.height;
+        let rad = zone.angle.to_radians();
+        return (
+            (zone.x + local_x * rad.cos() - local_y * rad.sin()).clamp(0.0, 1.0),
+            (zone.y + local_x * rad.sin() + local_y * rad.cos()).clamp(0.0, 1.0),
+        );
+    }
     let norm = if n <= 1 {
         0.5
     } else {
@@ -908,7 +918,11 @@ pub fn render_frame_pair(
     let argb3_n = effective_count("argb3", z.argb3.led_count);
     let ram1_n = effective_count("ram1", z.ram1.led_count);
     let ram2_n = effective_count("ram2", z.ram2.led_count);
-    let kb_n = effective_count("keyboard", z.keyboard.led_count);
+    let kb_n = if z.keyboard.matrix_6x22 {
+        132
+    } else {
+        effective_count("keyboard", z.keyboard.led_count)
+    };
 
     let (mobo_p, mobo_h) = render_zone_pair(
         &scene.pc, pc_mode, &pc_pal, &z.mobo, mobo_n, t, sensors, gamma, blackout,
@@ -978,4 +992,28 @@ pub fn render_frame_pair(
     }
 
     pair
+}
+
+#[cfg(test)]
+mod ornata_matrix_tests {
+    use super::*;
+    #[test]
+    fn ornata_matrix_coordinates_cover_both_axes() {
+        let zone = ZoneConfig {
+            matrix_6x22: true,
+            x: 0.5,
+            y: 0.5,
+            width: 0.8,
+            height: 0.4,
+            angle: 0.0,
+            ..Default::default()
+        };
+        let a = zone_led_coord(&zone, 0, 132);
+        let b = zone_led_coord(&zone, 21, 132);
+        let c = zone_led_coord(&zone, 110, 132);
+        let d = zone_led_coord(&zone, 131, 132);
+        assert!(a.0 < b.0 && a.1 == b.1);
+        assert!(a.0 == c.0 && a.1 < c.1);
+        assert!(c.0 < d.0 && c.1 == d.1);
+    }
 }

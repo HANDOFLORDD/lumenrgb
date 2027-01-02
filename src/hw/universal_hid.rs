@@ -202,6 +202,10 @@ impl UniversalHidDevice {
             return false;
         }
         let avg = average_rgb(colors);
+        let ornata_matrix = self.vid == 0x1532
+            && self.pid == 0x021E
+            && colors.len() == 132
+            && colors.iter().any(|c| *c != colors[0]);
         let ok = match self.protocol.clone() {
             HidProtocol::MsiMysticLight { variant } => {
                 if self.last_sent == Some(avg) {
@@ -261,7 +265,12 @@ impl UniversalHidDevice {
                 report_id,
                 per_led,
             } => {
-                if per_led && colors.len() > 1 && report_id == 0 {
+                if ornata_matrix {
+                    self.last_sent = None;
+                    build_ornata_matrix_reports(colors).is_some_and(|reports| {
+                        reports.iter().all(|pkt| self.device.send_feature_report(pkt).is_ok())
+                    })
+                } else if per_led && colors.len() > 1 && report_id == 0 {
                     self.send_razer_extended_matrix(tx_id, colors)
                         || self.send_razer_extended_static(tx_id, led_id, report_id, avg)
                 } else {
@@ -446,7 +455,8 @@ impl UniversalHidDevice {
         };
 
         if ok {
-            self.last_sent = Some(avg);
+            // A matrix and a solid color can share an average but require different modes.
+            self.last_sent = (!ornata_matrix).then_some(avg);
             self.consecutive_errors = 0;
         } else {
             self.consecutive_errors = self.consecutive_errors.saturating_add(1);
@@ -2605,6 +2615,22 @@ pub fn build_razer_extended_frame(
     pkt
 }
 
+/// Ornata Chroma uses six 22-cell extended-matrix row reports, then custom mode.
+fn build_ornata_matrix_reports(colors: &[[u8; 3]]) -> Option<[[u8; 91]; 7]> {
+    // Keep the observed matrix transaction separate from the static profile.
+    let tx_id = 0x3F;
+    if colors.len() != 132 {
+        return None;
+    }
+    let mut reports = [[0u8; 91]; 7];
+    for (row, pixels) in colors.chunks(22).enumerate() {
+        reports[row] = build_razer_extended_frame(tx_id, row as u8, 21, pixels.as_flattened());
+    }
+    reports[6] = build_razer_extended_custom_mode(tx_id);
+    Some(reports)
+}
+
+/// Build a Razer Extended Matrix Custom Mode apply report (`class 0x0F, cmd 0x02, mode 0x08`).
 pub fn build_razer_extended_custom_mode(tx_id: u8) -> [u8; 91] {
     let mut pkt = [0u8; 91];
     pkt[2] = tx_id;
@@ -3505,6 +3531,32 @@ pub fn discover(api: &HidApi, claimed_vid_pid: &mut HashSet<(u16, u16)>) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ornata_matrix_reports_preserve_every_cell_and_apply_last() {
+        let colors: Vec<[u8; 3]> = (0..132)
+            .map(|i| [i as u8, 255 - i as u8, (i / 22) as u8])
+            .collect();
+        let reports = build_ornata_matrix_reports(&colors).unwrap();
+        assert!(build_ornata_matrix_reports(&colors[..131]).is_none());
+        assert!(build_ornata_matrix_reports(&[[0; 3]; 133]).is_none());
+        assert_eq!(reports[6][89], 0x09);
+        for (row, p) in reports[..6].iter().enumerate() {
+            assert_eq!(
+                (p[2], p[6], p[7], p[8], p[11], p[12], p[13]),
+                (0x3F, 0x47, 0x0F, 3, row as u8, 0, 21)
+            );
+            for col in 0..22 {
+                assert_eq!(p[14 + col * 3..17 + col * 3], colors[row * 22 + col]);
+            }
+            // Complementary R/G and an even column count cancel the RGB payload.
+            assert_eq!(p[89], [0x5E, 0x5F, 0x5C, 0x5D, 0x5A, 0x5B][row]);
+        }
+        assert_eq!(
+            (reports[6][7], reports[6][8], reports[6][11]),
+            (0x0F, 0x02, 0x08)
+        );
+    }
 
     #[test]
     fn razer_control_collections_reject_sibling_interfaces_and_pages() {
